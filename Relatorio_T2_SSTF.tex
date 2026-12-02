@@ -1,0 +1,485 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.15}
+\urlstyle{same}
+
+\newcommand{\tracefile}[1]{\path{#1}}
+
+\title{Escalonador de disco SSTF com prazo\\
+       \large Relatório de experimentos -- versão baseada nos traces disponíveis}
+\author{Integrantes: \textit{preencher com os nomes do trio}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este relatório apresenta a implementação e a análise experimental de um escalonador
+de disco SSTF (\emph{Shortest Seek Time First}) com limite de espera. Os resultados
+foram recalculados a partir dos arquivos de texto em \tracefile{traces_vm}; não
+foram reutilizados os números do relatório anterior. Os traces legíveis contêm
+10.000 chegadas e 10.000 atendimentos pareados por execução. Há, entretanto,
+lacunas experimentais: o arquivo de texto SSTF sequencial está vazio, os prazos
+de 500 e 1000 ms não foram encontrados, e não foi possível
+confirmar a ausência de limitação de IOPS nas execuções sem throttling. Essas
+limitações são explicitadas em vez de preencher resultados ausentes.
+\end{abstract}
+
+\section{Objetivo e escopo}
+
+O objetivo é avaliar uma política SSTF que escolhe, a cada despacho, a requisição
+pendente mais próxima do cabeçote, mas despacha a requisição pendente mais antiga
+quando seu prazo excede o limite configurado. O cabeçote começa no setor zero e é
+atualizado para o setor inicial da requisição atendida.
+
+O módulo tem os parâmetros de carga \texttt{queue\_size}, \texttt{wait\_ms} e
+\texttt{deadline\_ms}. O início do atendimento em lote ocorre quando a fila atinge
+o tamanho configurado ou quando expira o timeout medido desde a última chegada.
+As mensagens de depuração do módulo registram o motivo e o tamanho do lote, além
+das requisições despachadas por prazo.
+
+Este documento é uma versão atualizada do relatório, produzida a partir dos traces
+de texto já presentes no projeto. Não afirma que os experimentos ausentes foram
+executados, nem que os traces disponíveis foram gerados novamente durante esta
+revisão.
+
+\section{Ambiente e método}
+
+\subsection{Carga e rastreamento}
+
+As execuções documentadas usam o disco de testes \texttt{/dev/sdb}, identificado
+nos eventos como dispositivo \texttt{8,16}, com 2.097.152 setores. A aplicação
+recebe 10.000 operações e, conforme o caso, 64 ou 128 processos. Os traces foram
+exportados em texto com \texttt{trace-cmd report}; a configuração do Buildroot
+presente no projeto habilita o pacote \texttt{trace-cmd}.
+
+O arquivo \tracefile{comandos.md} descreve as invocações de
+\texttt{trace-cmd record} e \texttt{trace-cmd report}. As execuções nos diretórios
+\tracefile{traces_vm/root} e \tracefile{traces_vm/vm_throttled/root} são
+mantidas distintas neste relatório. O segundo diretório identifica explicitamente
+execuções limitadas. O script atual \tracefile{run-qemu.sh}, porém, contém
+\texttt{throttling.iops-total=200}; por isso, os nomes dos diretórios e os
+comandos não bastam para provar que os casos 1--4 foram executados sem limite.
+
+\subsection{Métricas}
+
+Para uma sequência de setores \(s_0,\ldots,s_{n-1}\), o percurso é calculado por
+\[
+  D = \sum_{i=1}^{n-1} |s_i-s_{i-1}|.
+\]
+O percurso na ordem de chegada (\texttt{block\_bio\_queue}) é usado como
+referência FCFS; o percurso na ordem de atendimento vem de
+\texttt{block\_rq\_issue}. A redução é
+\[
+  R = 100\left(1-\frac{D_{\mathrm{atendimento}}}
+                         {D_{\mathrm{chegada}}}\right)\%.
+\]
+Uma redução negativa significa que o percurso observado no atendimento foi maior
+que o percurso na ordem de chegada.
+
+O tempo de espera é a diferença entre os timestamps de atendimento e chegada.
+O deslocamento de uma requisição é sua posição na sequência de atendimento menos
+sua posição na sequência de chegada; reporta-se o maior deslocamento positivo.
+Os despachos por prazo são contados nas mensagens \texttt{trace\_printk} do módulo.
+
+Chegadas e atendimentos foram associados pelo setor inicial e pelo tipo de
+operação, mantendo FIFO para chaves repetidas, conforme a estratégia do
+\texttt{trace-dist}. Os traces disponíveis apresentaram 10.000 chegadas,
+10.000 atendimentos e nenhuma ocorrência não pareada por execução. A associação
+por chave não fornece uma identidade exclusiva quando setor e operação se
+repetem; essa é uma limitação inerente ao formato dos eventos usados.
+
+\subsection{Validação independente}
+
+Além de executar o analisador do projeto, os traces SSTF foram recalculados por
+um replay independente que processa os eventos em ordem temporal, simula a
+seleção por distância e aplica o prazo configurado às chegadas observadas. O
+replay concordou com a ordem registrada em sete dos oito traces SSTF examinados.
+No trace de prazo de 100 ms houve 13 decisões próximas ao limiar em que o
+timestamp de \texttt{block\_bio\_queue} não representa exatamente o instante
+interno em que o módulo grava \texttt{rq->fifo\_time}. Por isso, esse resultado
+não é apresentado como validação independente completa do limite de prazo.
+O número de mensagens de prazo no trace, 9.981, foi contado separadamente.
+
+\section{Implementação}
+
+A implementação mantém uma única lista de requisições pendentes, registra o
+instante de chegada e seleciona a requisição mais próxima do cabeçote. A
+requisição mais antiga tem prioridade quando seu prazo expirou; com
+\texttt{deadline\_ms=0}, esse mecanismo fica desabilitado. Em caso de empate, o
+código favorece o menor setor.
+
+O acesso ao estado compartilhado usa spinlock com salvamento e restauração de
+interrupções. O timer solicita a execução da fila de hardware quando o lote vence
+por timeout. A saída do escalonador cancela o hrtimer e libera a estrutura de
+dados. Essas propriedades foram verificadas por inspeção do fonte; o módulo não
+foi recompilado nem carregado nesta revisão, pois a árvore
+\texttt{output/build/linux-6.12.27} e o toolchain cruzado necessários não estão
+disponíveis no ambiente de análise.
+
+\section{Resultados}
+
+Os valores de percurso abaixo são setores lógicos, não bytes. As métricas
+foram recalculadas diretamente dos traces de texto. Em cada linha, a redução
+compara o percurso de atendimento com o percurso de chegada daquele mesmo trace.
+
+\subsection{Caso 1 -- acesso aleatório puro}
+
+Configuração registrada: 10.000 operações, 30\% de escritas, 64 processos,
+padrão aleatório; SSTF com \texttt{queue\_size=50},
+\texttt{wait\_ms=50} e \texttt{deadline\_ms=0}. O trace SSTF está em
+\tracefile{traces_vm/root/sstf.txt}. O trace de referência com scheduler
+\texttt{none} está em \tracefile{traces_vm/root/fcfs.txt}.
+
+Comando de captura registrado:
+\begin{verbatim}
+trace-cmd record -o fcfs.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 30 64 aleatorio
+
+trace-cmd record -o sstf.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 30 64 aleatorio
+\end{verbatim}
+No \tracefile{comandos.md}, o carregamento do módulo aparece entre as duas
+capturas, mas não há uma seleção explícita de \texttt{sstf} depois desse
+carregamento. Para repetir o ensaio de forma inequívoca, selecionar o scheduler
+com \texttt{echo sstf > /sys/block/sdb/queue/scheduler} antes da segunda captura.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}Xrrrrr@{}}
+\toprule
+Execução & \(D_{\mathrm{chegada}}\) & \(D_{\mathrm{atendimento}}\) &
+Redução & Espera média / máxima (ms) & Desloc. máximo \\
+\midrule
+FCFS / \texttt{none} & 6\,960\,713\,472 & 7\,018\,418\,358 & \(-0,8\%\) &
+33,885 / 339,620 & 583 \\
+SSTF & 7\,053\,351\,578 & 842\,866\,285 & 88,1\% &
+11,057 / 85,106 & 143 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+O SSTF reduziu substancialmente o percurso dentro do próprio trace: de
+7,05 bilhões de setores na ordem de chegada para 842,9 milhões na ordem de
+atendimento. O resultado de \texttt{none} não é uma execução SSTF e sua ordem
+de atendimento também não coincide necessariamente com a ordem de chegada.
+Além disso, os processos usam sementes derivadas de seus PIDs; portanto, os
+endereços aleatórios do trace FCFS e do trace SSTF não são idênticos. A redução
+de cada linha é calculada dentro do respectivo trace, e não como uma comparação
+pareada entre duas sequências aleatórias diferentes.
+O total de despachos por prazo expirado foi zero, como esperado com
+\texttt{deadline\_ms=0}.
+
+\subsection{Caso 2 -- acesso sequencial}
+
+O trace FCFS legível, \tracefile{traces_vm/root/fcfs-seq.txt}, registra 10.000
+chegadas e 10.000 atendimentos. O percurso na ordem de chegada é
+14.287.292 setores e o percurso de atendimento é 14.246.984 setores, redução
+de 0,3\%. A espera média foi 1,736 ms, a máxima 161,563 ms e o deslocamento
+máximo 417 posições.
+O trace FCFS não contém despachos por prazo; o total SSTF deste caso não é
+verificável sem o texto \texttt{sstf-seq.txt}.
+
+Os comandos anotados são:
+\begin{verbatim}
+trace-cmd record -o fcfs-seq.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 0 64 sequencial
+trace-cmd record -o sstf-seq.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 0 64 sequencial
+\end{verbatim}
+O segundo comando não é precedido, no arquivo de comandos, por carregamento e
+seleção explícita do módulo SSTF.
+
+O caminho \tracefile{traces_vm/root/sstf-seq.txt} existe, mas estava vazio
+(0 bytes) durante a validação. Também existe \texttt{sstf-seq.dat}, mas a
+ferramenta \texttt{trace-cmd} não está instalada neste ambiente para convertê-lo.
+Assim, não é possível concluir, com os
+artefatos atuais, qual foi o ganho do SSTF neste caso. Também é importante notar
+que a aplicação distribui setores em progressões individuais por processo; a
+concorrência pode intercalar as chegadas e a ordem global observada não é
+estritamente crescente.
+
+\subsection{Caso 3 -- fila de 20 versus fila de 100}
+
+Os comandos registrados usam 128 processos para 10.000 operações aleatórias,
+com timeout de 50 ms e prazo desabilitado. Os traces são
+\tracefile{traces_vm/root/sstf-q20.txt} e
+\tracefile{traces_vm/root/sstf-q100.txt}.
+
+\begin{verbatim}
+insmod /lib/modules/6.12.27/updates/sstf.ko \
+  queue_size=20 wait_ms=50 deadline_ms=0
+echo sstf > /sys/block/sdb/queue/scheduler
+trace-cmd record -o sstf-q20.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 0 128 aleatorio
+# Repetir com queue_size=100 e saída sstf-q100.dat.
+\end{verbatim}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lrrrrr@{}}
+\toprule
+Fila & \(D_{\mathrm{chegada}}\) & \(D_{\mathrm{atendimento}}\) &
+Redução & Espera média / máxima (ms) & Desloc. máximo \\
+\midrule
+20  & 7\,009\,457\,319 & 1\,550\,245\,915 & 77,9\% &
+5,872 / 66,084 & 84 \\
+100 & 7\,059\,140\,584 & 508\,495\,126 & 92,8\% &
+18,982 / 96,664 & 213 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+A fila maior aumentou a oportunidade de reordenar requisições e elevou a
+redução de percurso em 14,9 pontos percentuais. Também aumentaram a espera
+média, a espera máxima e o deslocamento máximo. Esse é o compromisso esperado
+entre uma janela maior de escolha e maior atraso para requisições ultrapassadas.
+Não houve despacho por prazo expirado em nenhuma das duas execuções.
+
+\subsection{Caso 4 -- timeout de 20 ms versus 100 ms}
+
+Os comandos usam fila de 100, prazo zero e 64 processos. Os traces são
+\tracefile{traces_vm/root/sstf-w20.txt} e
+\tracefile{traces_vm/root/sstf-w100.txt}.
+
+\begin{verbatim}
+insmod /lib/modules/6.12.27/updates/sstf.ko \
+  queue_size=100 wait_ms=20 deadline_ms=0
+echo sstf > /sys/block/sdb/queue/scheduler
+trace-cmd record -o sstf-w20.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 0 64 aleatorio
+# Repetir com wait_ms=100 e saída sstf-w100.dat.
+\end{verbatim}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lrrrrr@{}}
+\toprule
+Timeout & \(D_{\mathrm{chegada}}\) & \(D_{\mathrm{atendimento}}\) &
+Redução & Espera média / máxima (ms) & Desloc. máximo \\
+\midrule
+20 ms  & 7\,100\,675\,833 & 715\,546\,221 & 89,9\% &
+26,229 / 114,812 & 127 \\
+100 ms & 7\,065\,655\,356 & 721\,894\,972 & 89,8\% &
+78,627 / 166,855 & 112 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Neste par, a eficiência de percurso ficou praticamente igual. O timeout de
+100 ms, entretanto, elevou a espera média em aproximadamente 52,4 ms e a
+espera máxima em 52,0 ms. O deslocamento máximo foi ligeiramente menor no
+trace de 100 ms; uma única métrica de deslocamento não substitui a análise
+de espera.
+Não houve despacho por prazo expirado em nenhuma das duas execuções.
+
+\subsection{Caso 5 -- comparação com schedulers do kernel}
+
+Os quatro traces em \tracefile{traces_vm/vm_throttled/root} foram obtidos
+com disco identificado como limitado a 200 IOPS. Para SSTF, os comandos
+carregam \texttt{queue\_size=50}, \texttt{wait\_ms=50} e
+\texttt{deadline\_ms=0}. Os comandos usam 10.000 operações aleatórias,
+64 processos e 0\% de escritas.
+
+\begin{verbatim}
+# Inicializar o QEMU com throttling.iops-total=200.
+# Para cada scheduler: none, mq-deadline, kyber e sstf.
+echo <scheduler> > /sys/block/sdb/queue/scheduler
+trace-cmd record -o <scheduler>.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 0 64 aleatorio
+trace-cmd report -i <scheduler>.dat > <scheduler>.txt
+\end{verbatim}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lrrrrr@{}}
+\toprule
+Scheduler & \(D_{\mathrm{chegada}}\) & \(D_{\mathrm{atendimento}}\) &
+Redução & Espera média / máxima (ms) & Desloc. máximo \\
+\midrule
+\texttt{none} & 7\,001\,718\,138 & 7\,029\,554\,462 & \(-0,4\%\) &
+297,526 / 2\,044,886 & 346 \\
+\texttt{mq-deadline} & 7\,031\,242\,321 & 872\,302\,977 & 87,6\% &
+301,903 / 1\,299,825 & 197 \\
+\texttt{kyber} & 6\,970\,070\,629 & 6\,970\,070\,629 & 0,0\% &
+312,296 / 321,303 & 0 \\
+\texttt{sstf} & 7\,026\,368\,509 & 266\,637\,703 & 96,2\% &
+304,203 / 1\,164,832 & 170 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+O SSTF apresentou o menor percurso neste conjunto, mas não a menor espera
+máxima. O \texttt{mq-deadline} também reordenou fortemente os pedidos,
+compatível com sua organização por setor e filas com prazo. Neste trace,
+\texttt{kyber} manteve a mesma ordem de setores na chegada e no atendimento.
+O resultado de \texttt{none} teve redução negativa de 0,4\%; portanto,
+\texttt{none} não deve ser interpretado como garantia de atendimento FCFS
+estrito neste caminho de I/O.
+O contador de despachos por prazo foi zero nos quatro traces; para os três
+schedulers do kernel, essa métrica não se aplica ao módulo SSTF.
+
+Há uma diferença de carga que impede uma comparação controlada direta com o
+caso 1: o caso 1 documentado usa 30\% de escritas, enquanto este caso usa 0\%.
+Para uma comparação estritamente equivalente, os traces precisam ser
+regravados com os mesmos argumentos da aplicação.
+
+\subsection{Caso 6 -- inanição e prazo}
+
+Os traces disponíveis usam fila de 100, timeout de 50 ms, 64 processos,
+10.000 operações aleatórias e 0\% de escritas. Foram encontrados prazo zero,
+20 ms e 100 ms, além de \texttt{mq-deadline}. O enunciado recomenda também
+prazos de 500--1000 ms; esses dois traces não estão presentes.
+
+\begin{verbatim}
+insmod /lib/modules/6.12.27/updates/sstf.ko \
+  queue_size=100 wait_ms=50 deadline_ms=0
+echo sstf > /sys/block/sdb/queue/scheduler
+trace-cmd record -o sstf-puro.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_insert \
+  -e block:block_rq_issue \
+  disk-test 2097152 10000 0 64 aleatorio
+# Repetir após carregar SSTF com deadline_ms=20 e deadline_ms=100.
+# Repetir com mq-deadline e os mesmos argumentos da aplicação.
+\end{verbatim}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lrrrrr@{}}
+\toprule
+Configuração & \(D_{\mathrm{chegada}}\) & \(D_{\mathrm{atendimento}}\) &
+Redução & Espera média / máxima (ms) & Desloc. máximo \\
+\midrule
+SSTF, prazo 0 & 7\,086\,904\,569 & 264\,072\,521 & 96,3\% &
+303,999 / 1\,329,820 & 203 \\
+SSTF, prazo 20 ms & 7\,044\,343\,874 & 7\,044\,343\,874 & 0,0\% &
+313,588 / 325,908 & 0 \\
+SSTF, prazo 100 ms & 6\,971\,361\,592 & 6\,949\,304\,399 & 0,3\% &
+313,476 / 368,781 & 18 \\
+\texttt{mq-deadline} & 7\,031\,242\,321 & 872\,302\,977 & 87,6\% &
+301,903 / 1\,299,825 & 197 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}l r@{}}
+\toprule
+Configuração & Despachos por prazo expirado \\
+\midrule
+SSTF, prazo 0 & 0 \\
+SSTF, prazo 20 ms & 10\,000 \\
+SSTF, prazo 100 ms & 9\,981 \\
+\texttt{mq-deadline} & 0 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+No SSTF puro, a requisição de maior espera no trace foi uma leitura do setor
+50.516: esperou 1.329,820 ms, chegou na posição 3.200 e foi atendida na
+posição 3.403. O trace de prazo de 20 ms despachou todas as requisições
+registradas por prazo e não reduziu o percurso neste conjunto. Com 100 ms,
+9.981 despachos foram por prazo e a redução também foi pequena. Isso ilustra
+que, sob a carga limitada, uma parcela alta de requisições já ultrapassava o
+limite quando o despacho ocorria.
+
+O resultado de \texttt{mq-deadline} teve percurso menor que o de SSTF com
+prazo neste conjunto. O maior tempo de espera foi 1.299,825 ms. Portanto,
+nenhum algoritmo deve ser considerado livre de espera longa apenas com base
+no número de despachos por prazo; é preciso examinar o máximo e a identidade
+da requisição.
+
+\section{Síntese e limitações}
+
+\begin{itemize}
+  \item Os traces SSTF de fila 20/100 e timeout 20/100 mostram o efeito do
+        tamanho do lote e do timeout sobre percurso e espera.
+  \item Nos dados com 200 IOPS, o SSTF puro reduziu fortemente o percurso,
+        mas apresentou a maior espera máxima observada entre SSTF com prazo
+        zero e SSTF com prazo.
+  \item Os textos legíveis têm 10.000 eventos de chegada e atendimento por
+        execução, pareados pelo analisador. As mensagens de prazo estão
+        presentes nos traces que as exigem.
+  \item O caso sequencial SSTF não pode ser quantificado sem converter
+        \tracefile{sstf-seq.dat} em texto. Não se inventou uma métrica para
+        esse caso.
+  \item Os prazos de 500 e 1000 ms recomendados não foram executados nos
+        arquivos disponíveis; 20 e 100 ms não são substitutos experimentais
+        desses valores.
+  \item A comparação entre casos 1, 5 e 6 não usa sempre a mesma porcentagem
+        de escritas. Os resultados continuam úteis como descrição dos traces,
+        mas não isolam exclusivamente o efeito do scheduler.
+  \item O script atual do QEMU limita IOPS, e a execução do módulo não foi
+        repetida nesta revisão. Para confirmar os casos sem limite e o ciclo
+        de vida do módulo, é necessário executar novamente na VM.
+\end{itemize}
+
+\section{Conclusão}
+
+Nos traces SSTF disponíveis, a reordenação reduziu o percurso em 77,9--92,8\%
+nos testes de fila/timeout sem throttling explicitamente identificado e em
+96,2--96,3\% no SSTF puro limitado. A redução foi acompanhada por aumentos de
+espera e deslocamento em vários casos. Os traces de prazo mostram o compromisso
+entre escolher pelo setor e atender a requisição mais antiga.
+
+As conclusões são limitadas às execuções fornecidas. Para uma entrega final
+completa, ainda é necessário produzir o texto SSTF sequencial, executar os
+prazos de 500 e 1000 ms, controlar a configuração de 200 IOPS caso a caso e
+repetir os casos 5 e 6 com a mesma carga-base do caso 1.
+
+\appendix
+\section{Comandos para completar os experimentos}
+
+Os comandos abaixo são modelos de reprodução, não uma afirmação de que essas
+execuções já ocorreram. Nos casos 1--4, iniciar o QEMU sem a opção de
+\texttt{throttling.iops-total}; nos casos 5--6, usar o limite de 200 IOPS.
+Trocar os argumentos da aplicação para manter a mesma carga quando a comparação
+assim exigir.
+
+\begin{verbatim}
+# Caso SSTF: deixar o scheduler none antes de carregar/trocar o módulo
+echo none > /sys/block/sdb/queue/scheduler
+rmmod sstf 2>/dev/null
+insmod /lib/modules/6.12.27/updates/sstf.ko \
+  queue_size=20 wait_ms=50 deadline_ms=0
+echo sstf > /sys/block/sdb/queue/scheduler
+
+trace-cmd record -o caso1-sstf.dat -b 8192 \
+  -e block:block_bio_queue -e block:block_rq_issue \
+  disk-test 2097152 10000 30 64 aleatorio
+trace-cmd report -i caso1-sstf.dat > caso1-sstf.txt
+trace-dist caso1-sstf.txt 8,16
+\end{verbatim}
+
+Para o caso 2, selecionar explicitamente o scheduler após carregar o módulo,
+produzir também \texttt{sstf-seq.txt} e conferir se o padrão observado em
+\texttt{block\_bio\_queue} é o pretendido. Para os casos 5 e 6, repetir cada
+execução com os mesmos argumentos de \texttt{disk-test}; para completar o caso
+6, usar \texttt{deadline\_ms=500} e \texttt{deadline\_ms=1000}. Em todos os
+casos, manter as linhas de \texttt{trace\_printk} no texto do
+\texttt{trace-cmd report}.
+
+\end{document}

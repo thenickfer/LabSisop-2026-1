@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html><head>
+<meta http-equiv="content-type" content="text/html; charset=UTF-8">
+  <meta charset="utf-8">
+  <title>T2</title>
+</head>
+<body class="vscode-body vscode-light">
+<div style="text-align: justify">
+<h1 id="laboratório-de-sistemas-operacionais">Laboratório de Sistemas Operacionais</h1>
+<p><strong>Prof. Angelo Elias Dal Zotto</strong><br></p>
+<p><img src="T2_files/escola-politecnica_nWAz.webp" width="385"></p>
+<h2 id="trabalho-2">Trabalho 2</h2>
+<h3 id="descrição">Descrição</h3>
+<p>Este trabalho consiste na criação de um módulo escalonador de disco que implemente a polı́tica SSTF (<em>Shortest Seek Time First</em>) com prazo máximo de atendimento.
+O desempenho do escalonador deverá ser avaliado a partir de rastreamentos obtidos com a ferramenta <code>trace-cmd</code>.
+O trabalho consiste na execução de 4 etapas:</p>
+<ol>
+<li>Compreensão das técnicas de escalonamento de disco, incluindo as implementações atuais do kernel Linux;</li>
+<li>Implementação do módulo de kernel conforme a polı́tica SSTF com prazo;</li>
+<li>Adaptação da aplicação de testes e da ferramenta de análise dos Laboratórios 3.2 e 3.3;</li>
+<li>Avaliação de desempenho da implementação com o <code>trace-cmd</code>.</li>
+</ol>
+<h3 id="política-sstf-com-prazo">Política SSTF com prazo</h3>
+<p>A cada despacho, o escalonador SSTF escolhe, entre as requisições pendentes, aquela cujo setor inicial está <strong>mais próximo da posição atual do cabeçote</strong>, independentemente do sentido do deslocamento ou da ordem de chegada.
+Como sempre favorece as requisições próximas ao cabeçote, o SSTF puro pode deixar requisições distantes esperando indefinidamente enquanto chegarem novas requisições próximas (inanição, ou <em>starvation</em>).</p>
+<p>Para evitar a inanição, cada requisição terá um <strong>prazo máximo de atendimento</strong>.
+Ao ser inserida na fila, a requisição registra o instante de sua chegada.
+A cada despacho, o escalonador verifica a requisição pendente <strong>mais antiga</strong>: se ela já esperou mais que o prazo máximo, ela é despachada no lugar da requisição escolhida pelo SSTF, mesmo que esteja longe do cabeçote.
+Caso contrário, é despachada a requisição escolhida pelo SSTF.</p>
+<p>Considere que:</p>
+<ul>
+<li>A posição inicial do cabeçote é o setor 0;</li>
+<li>Após cada despacho, inclusive os despachos por prazo expirado, a posição do cabeçote passa a ser o setor inicial da requisição despachada (<code>blk_rq_pos(rq)</code>);</li>
+<li>Em caso de empate (duas requisições à mesma distância do cabeçote), deve ser escolhida a de menor setor;</li>
+<li>O prazo é verificado somente no momento de cada despacho, não sendo necessário outro temporizador para ele;</li>
+<li>Com o prazo máximo configurado em 0, o prazo é desabilitado e o escalonador se comporta como SSTF puro.</li>
+</ul>
+<p>Manter as requisições pendentes em uma única lista, inserindo-as sempre no fim, simplifica a implementação: a requisição mais antiga é sempre a primeira da lista, e a escolha do SSTF percorre a mesma lista.</p>
+<h3 id="parâmetros">Parâmetros</h3>
+<p>O módulo de kernel a ser desenvolvido deverá ser parametrizável, de tal forma que a configuração do módulo possa ser definida em tempo de carga.
+Os seguintes parâmetros precisam ser definidos, sendo que estes irão influenciar o comportamento do módulo:</p>
+<ul>
+<li><strong>Tamanho da fila de requisições:</strong> Define o número de requisições que deverão ser enfileiradas antes de se realizar o despacho das mesmas. Esse parâmetro especifica a granularidade com a qual o algoritmo irá trabalhar, ou seja, quando a fila ficar cheia, o escalonador deve despachar todas as requisições pendentes até que a fila fique vazia (requisições que chegarem durante esse despacho também entram na fila e podem ser escolhidas). Recomenda-se usar um valor entre 20 e 100 requisições.</li>
+<li><strong>Tempo máximo de espera (em milisegundos):</strong> Define o tempo máximo em que requisições que estão na fila devem ser atendidas. Passado o tempo de espera após a última requisição, mesmo que a fila não esteja cheia, as requisições nela armazenadas deverão ser atendidas da mesma forma, até que a fila fique vazia. Recomenda-se um valor entre 20ms e 100ms.</li>
+<li><strong>Prazo máximo de atendimento (em milisegundos):</strong> Define o tempo máximo que uma requisição pode esperar, desde a sua chegada, antes de ser despachada com prioridade sobre a escolha do SSTF. O valor 0 desabilita o prazo (SSTF puro). Com o disco de testes limitado a 200 IOPS (ver Avaliação de desempenho) e 64 processos concorrentes, recomenda-se testar valores entre 500ms e 1000ms.</li>
+</ul>
+<h3 id="avaliação-de-desempenho">Avaliação de desempenho</h3>
+<p>Como estamos usando um simulador com precisão a nível de instrução, não é possı́vel obter medidas efetivas de tempo para comparação entre polı́ticas de escalonamento.
+Outro agravante é que as requisições de acesso a disco do Linux emulado estão sujeitas às polı́ticas de escalonamento do SO host.
+Contudo, é possível avaliar a efetividade da implementação comparando a ordem em que as requisições chegam ao subsistema de blocos com a ordem em que são atendidas.</p>
+<p>Assim como no Laboratório 3.3, essas ordens serão obtidas pelos eventos <code>block_bio_queue</code> (chegada) e <code>block_rq_issue</code> (atendimento) do <em>ftrace</em>.
+Porém, neste trabalho, <strong>o rastreamento deverá ser feito obrigatoriamente com a ferramenta <code>trace-cmd</code></strong>, e não escrevendo diretamente nos arquivos do <em>tracefs</em>.
+O <code>trace-cmd</code> é uma interface de linha de comando para o <em>ftrace</em>, que configura os eventos, executa a aplicação e grava o rastreamento em um arquivo (<code>trace.dat</code>) que pode ser lido posteriormente.</p>
+<p>Para disponibilizar o <code>trace-cmd</code> na distribuição, habilite-o no menuconfig do Buildroot:</p>
+<pre><code>Target packages  ---&gt;
+    Debugging, profiling and benchmark  ---&gt;
+        [*] trace-cmd
+</code></pre>
+<p>Um exemplo de rastreamento da aplicação de testes é dado abaixo:</p>
+<pre><code class="language-bash">echo sstf &gt; /sys/block/sdb/queue/scheduler
+trace-cmd record -b 8192 -e block:block_bio_queue -e block:block_rq_issue disk-test &lt;argumentos&gt;
+trace-cmd report &gt; trace.txt
+</code></pre>
+<p>O <code>trace-cmd record</code> executa a aplicação com o rastreamento habilitado e grava o resultado em <code>trace.dat</code>, e o <code>trace-cmd report</code> converte o registro em texto.
+Consulte <code>trace-cmd record -h</code> e <code>trace-cmd report -h</code> para outras opções.
+Confira sempre se o número de eventos registrados no disco de testes (<code>8,16</code>) corresponde ao número de operações executadas pela aplicação de testes.</p>
+<p>Os eventos de bloco não indicam por que o escalonador iniciou um despacho, nem quais requisições foram despachadas por prazo expirado.
+Por isso, o módulo deverá registrar, com <code>trace_printk()</code> (fornecido por <code>linux/kernel.h</code>):</p>
+<ul>
+<li>O início de cada despacho, indicando o motivo (fila cheia ou fim do tempo de espera) e o número de requisições pendentes;</li>
+<li>Cada requisição despachada por prazo expirado, indicando o seu setor e o tempo que esperou.</li>
+</ul>
+<p>Essas mensagens são gravadas no mesmo buffer do <em>ftrace</em> e aparecem no <code>trace-cmd report</code> intercaladas com os eventos de bloco.
+Por isso, ao salvar o registro, não filtre apenas as linhas do disco de testes (<code>8,16</code>), como no Laboratório 3.3, pois isso removeria as mensagens do <code>trace_printk()</code>.
+Ao carregar um módulo que usa <code>trace_printk()</code>, o kernel exibe um aviso no log informando que a função é destinada à depuração, o que é esperado.</p>
+<p>Se as requisições forem reordenadas segundo o algoritmo SSTF, teremos uma redução no total de setores percorridos.
+A ordem de chegada (<code>block_bio_queue</code>) equivale ao comportamento do escalonador FCFS (<em>First Come, First Served</em>), pois sem reordenação as requisições seriam atendidas exatamente na sequência em que chegaram.
+A partir do rastreamento, deverá ser usada uma ferramenta de análise (estender o <code>trace-dist</code> do Laboratório 3.3) que calcule:</p>
+<ul>
+<li><strong>Setores percorridos</strong> na ordem de chegada (FCFS) e na ordem de atendimento, e a redução percentual obtida;</li>
+<li><strong>Tempo de espera de cada requisição</strong>: diferença entre o instante do atendimento (<code>block_rq_issue</code>) e o instante da chegada (<code>block_bio_queue</code>), obtidos do rastreamento. Devem ser reportados o tempo de espera médio e o máximo, que serão usados para avaliar a inanição;</li>
+<li><strong>Deslocamento máximo</strong>: maior diferença entre a posição de uma requisição na ordem de atendimento e a sua posição na ordem de chegada. Um deslocamento positivo indica que a requisição foi ultrapassada por requisições que chegaram depois dela (a média dos deslocamentos é sempre zero, por isso não é usada);</li>
+<li><strong>Despachos por prazo expirado</strong>: número de requisições despachadas por prazo expirado, obtido das mensagens do <code>trace_printk()</code>.</li>
+</ul>
+<p>Para relacionar os eventos de chegada e de atendimento de uma mesma requisição, use o setor e o tipo de operação (a configuração de <code>nomerges</code> do <code>disk-test</code> garante que cada operação gere uma única requisição).</p>
+<p>Como o rastreamento é independente do módulo, ele também pode ser usado com os escalonadores do kernel (<code>none</code>, <code>mq-deadline</code> e <code>kyber</code>), permitindo comparar o escalonador implementado com eles sob a mesma carga.</p>
+<p>Para gerar a carga, deverá ser usada a aplicação <code>disk-test</code> do Laboratório 3.2, acrescentando um argumento para o <strong>padrão de acesso</strong>: aleatório (comportamento atual) ou sequencial (setores crescentes).
+Mantenha um grande número de operações e de processos concorrentes, evitando que o escalonador fique sem trabalho a fazer.
+Como cada processo tem no máximo uma requisição pendente por vez, o número de processos deve ser maior que o tamanho da fila do escalonador para que ela fique cheia (por exemplo, 64 processos).</p>
+<h4 id="disco-de-testes-com-desempenho-limitado">Disco de testes com desempenho limitado</h4>
+<p>O disco emulado pelo QEMU atende as requisições mais rápido do que a máquina virtual consegue gerá-las.
+Assim, as requisições quase não se acumulam na fila dos escalonadores do kernel, que as despacham assim que o disco fica livre, e praticamente não há reordenação.
+Para emular um disco mais lento, como um disco mecânico, o QEMU pode limitar o número de operações por segundo (IOPS) do disco de testes.
+Para isso, substitua <code>--hdb sdb.bin</code> no comando de execução do QEMU por:</p>
+<pre><code>-drive file=sdb.bin,format=raw,index=1,media=disk,throttling.iops-total=200
+</code></pre>
+<p>Dentre os casos de teste descritos na seção Entrega, os casos 5 e 6 devem ser executados com o disco limitado, e os demais com o disco sem limite.
+Com o disco limitado, a fila do escalonador praticamente não esvazia, e o tamanho da fila e o tempo máximo de espera deixam de influenciar o resultado.</p>
+<h3 id="dicas-de-implementação">Dicas de implementação</h3>
+<p>As versões recentes do Linux utilizam exclusivamente a infraestrutura <strong>blk-mq</strong> (<em>Multi-Queue Block IO</em>).
+O arquivo <a href="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/block/mq-deadline.c?h=v6.12.27">block/mq-deadline.c</a> do código-fonte do kernel Linux é o escalonador mais simples e serve como boa referência para entender o fluxo de callbacks e o uso de suas estruturas de dados.
+O <code>mq-deadline</code> também usa prazos para evitar a inanição, combinando a ordenação por setor com filas em ordem de chegada.
+Sempre quando houver dúvidas, verifique como o <code>mq-deadline</code> implementa a sua política.</p>
+<p>Um escalonador de I/O é definido por uma <code>struct elevator_type</code> incluída por <a href="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/block/elevator.h?h=v6.12.27">block/elevator.h</a>.
+Esse é um header interno do sistema de blocos do Linux, dado que sua estabilidade não é garantida para módulos out-of-tree (fora da árvore principal do código fonte do Kernel Linux).
+Para acessá-lo, precisamos incluir a seguinte linha no início <code>Makefile</code> do módulo:</p>
+<pre><code class="language-bash">ccflags-y     := -I$(src)/../../output/build/linux-6.12.27/block
+</code></pre>
+<p>Então, o header interno deve ser incluído com <code>#include "elevator.h"</code>.
+Um exemplo de uso da estrutura é dado abaixo:</p>
+<pre><code class="language-c">#include "elevator.h"
+
+static struct elevator_type sstf = {
+    .ops = {
+        .init_sched = sstf_init_sched,
+        .exit_sched = sstf_exit_sched,
+        .insert_requests = sstf_insert_requests,
+        .dispatch_request = sstf_dispatch_request,
+        .has_work = sstf_has_work,
+        .finish_request = sstf_finish_request
+    },
+    .elevator_name = "sstf",
+    .elevator_owner = THIS_MODULE,
+};
+</code></pre>
+<p>A <code>struct elevator_type</code> deve ser registrada com <code>elv_register()</code> e removida com <code>elv_unregister()</code>.
+O campo <code>elevator_name</code> define o nome pelo qual o escalonador poderá ser selecionado via sysfs (<code>/sys/block/&lt;dev&gt;/queue/scheduler</code>).
+As callbacks disponíveis estão definidas por uma <code>struct elevator_mq_ops</code> também incluída por <a href="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/block/elevator.h?h=v6.12.27">block/elevator.h</a>.
+Nem todas as callbacks precisam ser implementadas.
+Para uma política SSTF com prazo, as seguintes são suficientes:</p>
+<ul>
+<li><strong><code>int sstf_init_sched(struct request_queue *q, struct elevator_type *e)</code>:</strong> chamada quando o escalonador é associado a um dispositivo. Essa função deve primeiramente chamar a função <code>elevator_alloc(q, e)</code> que retorna um ponteiro para uma fila alocada do tipo <code>struct elevator queue</code>. Então, deve inicializar a estrutura de dados que será definida para implementar a lógica do escalonador, por exemplo, a lista com requisições pendentes e a posição atual do cabeçote. A estrutura de dados deverá ser apontada por <code>eq-&gt;elevator_data</code> (onde <code>eq</code> é o nome do ponteiro para <code>struct elevator_queue</code>). Ao fim, chame a função <code>blk_queue_flag_set(QUEUE_FLAG_SQ_SCHED, q)</code> para o escalonador sinalizar que trabalha de forma similar a um escalonador de única fila e aponte o escalonador da fila <code>q-&gt;elevator = eq</code>. Não altere <code>q-&gt;nr_requests</code> nessa função: o número máximo de requisições pendentes já é configurado em 128 pelo <code>disk-test</code> (via <code>/sys/block/sdb/queue/nr_requests</code>), e o tamanho da fila do escalonador não pode ser maior que esse valor. Confira a função de inicialização do <code>mq-deadline</code>, <code>dd_init_sched</code>, para melhor entendimento;</li>
+<li><strong><code>void sstf_exit_sched(struct elevator_queue *e)</code>:</strong> chamada ao remover o escalonador. Deve limpar a estrutura de dados criada e liberar toda memória que foi alocada em <code>init_sched</code>.</li>
+<li><strong><code>bool sstf_has_work(struct blk_mq_hw_ctx *hctx)</code>:</strong> retorna verdadeiro se há requisições aguardando despacho. Deve retornar true a partir do momento em que a fila do escalonador ficou cheia ou o timer expirou, até que a fila fique vazia. Para acessar o <code>elevator_data</code> por meio do <code>hctx</code> use <code>hctx-&gt;queue-&gt;elevator-&gt;elevator_data</code>.</li>
+<li><strong><code>void sstf_insert_requests(struct blk_mq_hw_ctx *hctx, struct list_head *list, blk_insert_t flags)</code>:</strong> Insere uma requisição à fila. Cada requisição deve ser retirada dessa lista e inserida no fim da fila interna do escalonador, registrando o instante de chegada. O nome do campo list_head da requisição para iterar na lista é <code>queuelist</code>.</li>
+<li><strong><code>struct request *sstf_dispatch_request(struct blk_mq_hw_ctx *hctx)</code>:</strong> chamado pelo kernel para obter a próxima requisição a ser enviada ao hardware. Deve retornar a requisição mais antiga, se o seu prazo expirou, ou a requisição pendente mais próxima do cabeçote, segundo a política SSTF. Remove a requisição selecionada da fila e atualiza a posição do cabeçote. Retorna <code>NULL</code> se a fila estiver vazia.</li>
+<li><strong><code>void sstf_finish_request(struct request *rq)</code>:</strong> chamada após a conclusão de uma requisição pelo hardware. Ela precisa estar presente, mas não é necessário implementar sua funcionalidade, ou seja, <code>return;</code> já é suficiente.</li>
+</ul>
+<p>Outras funções úteis:</p>
+<ul>
+<li><strong><code>blk_mq_run_hw_queue(hctx, true):</code></strong> força o kernel a disparar uma chamada do <code>has_work</code>;</li>
+<li><strong><code>blk_rq_pos(rq)</code>:</strong> retorna o número do setor de uma requisição <code>struct request *rq</code>;</li>
+<li><strong><code>rq-&gt;fifo_time</code>:</strong> campo da <code>struct request</code> reservado para o escalonador, usado pelo <code>mq-deadline</code> para guardar o prazo de cada requisição. Pode ser usado para guardar o instante de chegada (por exemplo, <code>ktime_get_ns()</code>) sem precisar de uma estrutura auxiliar;</li>
+<li><strong><code>ktime_get_ns()</code>:</strong> retorna o instante atual em nanossegundos (<code>linux/ktime.h</code>);</li>
+<li><strong><code>div_u64(a, b)</code>:</strong> divide um valor de 64 bits (<code>linux/math64.h</code>). No i386, dividir um <code>u64</code> com <code>/</code>, por exemplo ao converter nanossegundos para milissegundos, gera o erro <code>"__udivdi3" undefined</code> na compilação do módulo.</li>
+</ul>
+<p>Outras dicas:</p>
+<ul>
+<li>Use <code>linux/hrtimer.h</code> para implementar o temporizador do tempo máximo de espera. Já trabalhamos com essa API no Laboratório 2.3;</li>
+<li>As callbacks <code>insert_requests</code> e <code>dispatch_request</code> podem ser chamadas concorrentemente, mas não podem ser postas para dormir por uma mutex. Para resolver, use uma spinlock quando for acessar a fila do escalonador;</li>
+<li>O hrtimer pode modificar o estado dos dados do escalonador, necessitando também o uso da spinlock. Porém, o hrtimer usa dentro de uma interrupção. Portanto, sempre use <code>spin_lock_irqsave</code> e <code>spin_unlock_irqrestore</code> ao invés de <code>spin_lock</code> e <code>spin_unlock</code>. O link de referência da spinlock está disponível no Moodle.</li>
+</ul>
+<h3 id="entrega">Entrega</h3>
+<p>Este trabalho deverá ser realizado em trios, a serem indicados novamente no Moodle.
+<strong>Não serão aceitos grupos com outro número de integrantes.</strong>
+O trabalho deve ser apresentado no dia 02/12 ou no dia 04/12, a ser escolhido no Moodle, sendo que cada data comporta no máximo 6 grupos (apresentação em torno de 12 minutos por grupo).
+Para a entrega, é esperado que apenas um dos integrantes envie pelo Moodle um arquivo compactado do projeto com o nome dos integrantes, contendo os scripts criados (arquivo <code>.config</code> e pasta <code>custom-scripts</code>, por exemplo), os arquivos contendo o código fonte da aplicação de testes e da ferramenta de análise (pasta <code>apps</code>, por exemplo), o código fonte do módulo implementado (pasta <code>modules</code>, por exemplo), os rastreamentos usados no relatório (por exemplo, pasta <code>traces</code>) e um relatório.
+Antes de compactar, remova os binários e arquivos temporários (execute <code>make clean</code> <strong>nas pastas</strong> <code>apps</code> e <code>modules</code>), e não inclua o disco de testes (<code>sdb.bin</code>) nem os arquivos <code>trace.dat</code>, apenas os rastreamentos em texto gerados pelo <code>trace-cmd report</code>.
+Uma estrutura do <code>.zip</code> criado para entrega pode se parecer com a abaixo:</p>
+<pre><code>.
+├── apps
+│   ├── disk-test
+│   │   ├── Makefile
+│   │   └── disk-test.c
+│   └── trace-dist
+│       ├── Makefile
+│       └── trace-dist.c
+├── custom-scripts
+│   ├── network-config [opcional]
+│   ├── pre-build.sh
+│   └── qemu-ifup [opcional]
+├── modules
+│   └── sstf
+│       ├── Makefile
+│       └── sstf.c
+├── traces
+│   ├── caso1-sstf.txt
+│   └── ...
+├── Relatório.pdf
+└── .config
+</code></pre>
+<p>O relatório deverá apresentar resultados que ilustram o funcionamento do algoritmo e sua comparação com a polı́tica FCFS e com os escalonadores do kernel, com análise e discussão dos resultados obtidos em cada caso.
+Todos os resultados devem ser obtidos a partir de rastreamentos feitos com o <code>trace-cmd</code>, processados pela ferramenta de análise.
+Os seguintes casos de teste devem ser executados:</p>
+<ol>
+<li><strong>Acesso aleatório puro:</strong> grande número de operações com endereços distribuídos uniformemente por todo o disco, alta concorrência, com o prazo desabilitado (SSTF puro). Compare os setores percorridos na ordem de chegada (FCFS) e na ordem SSTF, e discuta por que o ganho é significativo nesse padrão.</li>
+<li><strong>Acesso sequencial:</strong> operações com endereços crescentes e sequenciais. Discuta por que o ganho do SSTF em relação ao FCFS é menor nesse padrão.</li>
+<li><strong>Fila pequena vs. fila grande:</strong> execute o caso 1 carregando o módulo com o parâmetro de tamanho da fila nos extremos recomendados (20 e 100 requisições). Analise como esse parâmetro influencia a redução de setores percorridos e o deslocamento das requisições.</li>
+<li><strong>Timeout curto vs. timeout longo:</strong> execute o caso 1 carregando o módulo com o parâmetro de tempo máximo de espera nos extremos recomendados (20ms e 100ms). Discuta o compromisso entre tempo de espera e eficiência do escalonamento.</li>
+<li><strong>Comparação com os escalonadores do kernel:</strong> com o disco limitado, execute o caso 1 com os mesmos parâmetros da aplicação usando <code>none</code>, <code>mq-deadline</code>, <code>kyber</code> e <code>sstf</code>. Compare os setores percorridos na ordem de atendimento de cada escalonador e explique as diferenças com base nas políticas de cada um.</li>
+<li><strong>Inanição e prazo máximo:</strong> com o disco limitado, execute o caso 1 com o prazo desabilitado (SSTF puro), com um prazo curto e com um prazo longo dentro da faixa recomendada, e com o <code>mq-deadline</code>. Compare os setores percorridos, o tempo de espera médio e máximo e o deslocamento máximo e o número de despachos por prazo expirado. Identifique no rastreamento as requisições mais prejudicadas pelo SSTF puro e discuta o compromisso entre a redução de setores percorridos e a justiça no atendimento das requisições.</li>
+</ol>
+<p>Para cada caso, o relatório deve incluir: a configuração utilizada (parâmetros do módulo e da aplicação de testes), os comandos do <code>trace-cmd</code> utilizados, os resultados numéricos obtidos (setores percorridos com e sem reordenação, tempo de espera médio e máximo e deslocamento máximo, despachos por prazo expirado), e uma discussão que explique o comportamento observado com base no funcionamento dos algoritmos.</p>
+<h3 id="avaliação">Avaliação</h3>
+<table>
+<thead>
+<tr>
+<th>Peso</th>
+<th>Descrição</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10%</td>
+<td>Ciclo de vida completo do módulo: Módulo carrega e escalonador aparece em <code>/sys/block/&lt;dev&gt;/queue/scheduler</code>; remoção do módulo somente quando não há disco usando; <code>exit_sched</code> liberando todos os recursos</td>
+</tr>
+<tr>
+<td>10%</td>
+<td>Despacho automático ao atingir o tamanho da fila de requisições e timer forçando o despacho de uma fila não cheia, com os parâmetros configuráveis em tempo de carga</td>
+</tr>
+<tr>
+<td>10%</td>
+<td>Política SSTF correta: despacho da requisição pendente mais próxima do cabeçote, com o critério de desempate especificado</td>
+</tr>
+<tr>
+<td>10%</td>
+<td>Prazo máximo: requisição mais antiga com prazo expirado despachada antes da escolha do SSTF; prazo configurável em tempo de carga e desabilitado com 0</td>
+</tr>
+<tr>
+<td>10%</td>
+<td>Registro com <code>trace_printk()</code> do início de cada despacho (motivo e requisições pendentes) e de cada despacho por prazo expirado (setor e tempo de espera)</td>
+</tr>
+<tr>
+<td>10%</td>
+<td><code>disk-test</code> com padrão sequencial e ferramenta de análise calculando setores percorridos (chegada e atendimento), tempo de espera médio e máximo e deslocamento máximo e despachos por prazo expirado</td>
+</tr>
+<tr>
+<td>40%</td>
+<td>Relatório: resultados numéricos, rastreamentos com <code>trace-cmd</code> e discussão crítica dos 6 casos de teste</td>
+</tr>
+</tbody>
+</table>
+<p>O uso de ferramentas de IA é <strong>permitido</strong> no desenvolvimento deste trabalho.
+Entretanto, a avaliação é feita sobre o <strong>seu entendimento</strong> da solução entregue, e não apenas sobre o código em si.
+Durante a apresentação, cada integrante do grupo deve ser capaz de <strong>explicar</strong> qualquer parte do código entregue e <strong>modificá-la</strong> no momento, caso solicitado.
+Não sendo capaz de explicar ou modificar o trecho de código referente a um quesito da tabela de avaliação, <strong>a nota atribuída àquele quesito será zero</strong>, independentemente de o código estar funcionando.
+A recomendação é que a IA seja usada como ferramenta de apoio ao aprendizado (tirar dúvidas sobre a API do kernel, entender mensagens de erro, revisar a própria implementação), e não como substituta dele.</p>
+</div>
+
+
+</body></html>
