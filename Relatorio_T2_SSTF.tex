@@ -33,11 +33,11 @@ Este relatório apresenta a implementação e a análise experimental de um esca
 de disco SSTF (\emph{Shortest Seek Time First}) com limite de espera. Os resultados
 foram recalculados a partir dos arquivos de texto em \tracefile{traces_vm}; não
 foram reutilizados os números do relatório anterior. Os traces legíveis contêm
-10.000 chegadas e 10.000 atendimentos pareados por execução. Há, entretanto,
-lacunas experimentais: o arquivo de texto SSTF sequencial está vazio, os prazos
-de 500 e 1000 ms não foram encontrados, e não foi possível
-confirmar a ausência de limitação de IOPS nas execuções sem throttling. Essas
-limitações são explicitadas em vez de preencher resultados ausentes.
+10.000 chegadas e 10.000 atendimentos pareados por execução. O trace SSTF
+sequencial existe em formato \texttt{.dat}, mas ainda precisa ser exportado para
+texto e validado. Também faltam traces com prazo longo na faixa recomendada
+para o caso 6. Essas lacunas são explicitadas em vez de preencher resultados
+ausentes.
 \end{abstract}
 
 \section{Objetivo e escopo}
@@ -68,13 +68,15 @@ recebe 10.000 operações e, conforme o caso, 64 ou 128 processos. Os traces for
 exportados em texto com \texttt{trace-cmd report}; a configuração do Buildroot
 presente no projeto habilita o pacote \texttt{trace-cmd}.
 
-O arquivo \tracefile{comandos.md} descreve as invocações de
-\texttt{trace-cmd record} e \texttt{trace-cmd report}. As execuções nos diretórios
-\tracefile{traces_vm/root} e \tracefile{traces_vm/vm_throttled/root} são
-mantidas distintas neste relatório. O segundo diretório identifica explicitamente
-execuções limitadas. O script atual \tracefile{run-qemu.sh}, porém, contém
-\texttt{throttling.iops-total=200}; por isso, os nomes dos diretórios e os
-comandos não bastam para provar que os casos 1--4 foram executados sem limite.
+O arquivo \tracefile{comandos.md} registra os comandos de captura e exportação.
+Segundo confirmação do autor, os casos 1--4 foram executados sem limite:
+a linha do drive limitado foi comentada e o disco foi conectado com
+\texttt{--hdb sdb.bin}. Os casos 5--6 usam o drive com
+\texttt{throttling.iops-total=200}. O script atual
+\tracefile{run-qemu.sh} mantém ativa a linha limitada; para reproduzir os casos
+1--4, deve-se aplicar a mesma alteração temporária e selecionar
+\texttt{--hdb sdb.bin}. Os diretórios \tracefile{traces_vm/root} e
+\tracefile{traces_vm/vm_throttled/root} continuam separados neste relatório.
 
 \subsection{Métricas}
 
@@ -194,8 +196,9 @@ chegadas e 10.000 atendimentos. O percurso na ordem de chegada é
 14.287.292 setores e o percurso de atendimento é 14.246.984 setores, redução
 de 0,3\%. A espera média foi 1,736 ms, a máxima 161,563 ms e o deslocamento
 máximo 417 posições.
-O trace FCFS não contém despachos por prazo; o total SSTF deste caso não é
-verificável sem o texto \texttt{sstf-seq.txt}.
+O trace FCFS não contém despachos por prazo. O arquivo binário
+\tracefile{traces_vm/root/sstf-seq.dat} está disponível; portanto, não é
+necessário repetir a carga apenas para obter o texto.
 
 Os comandos anotados são:
 \begin{verbatim}
@@ -206,17 +209,20 @@ trace-cmd record -o sstf-seq.dat -b 8192 \
   -e block:block_bio_queue -e block:block_rq_issue \
   disk-test 2097152 10000 0 64 sequencial
 \end{verbatim}
-O segundo comando não é precedido, no arquivo de comandos, por carregamento e
-seleção explícita do módulo SSTF.
-
-O caminho \tracefile{traces_vm/root/sstf-seq.txt} existe, mas estava vazio
-(0 bytes) durante a validação. Também existe \texttt{sstf-seq.dat}, mas a
-ferramenta \texttt{trace-cmd} não está instalada neste ambiente para convertê-lo.
-Assim, não é possível concluir, com os
-artefatos atuais, qual foi o ganho do SSTF neste caso. Também é importante notar
-que a aplicação distribui setores em progressões individuais por processo; a
-concorrência pode intercalar as chegadas e a ordem global observada não é
-estritamente crescente.
+O texto pode ser gerado a partir da captura existente:
+\begin{verbatim}
+trace-cmd report -i sstf-seq.dat > sstf-seq.txt
+\end{verbatim}
+Execute a conversão na VM ou em outro ambiente com \texttt{trace-cmd}; essa
+ferramenta não está instalada no host desta revisão. Depois, confira se o texto
+contém 10.000 eventos de chegada e atendimento e as mensagens SSTF esperadas.
+Como o bloco do caso 2 em \tracefile{comandos.md} mostra a captura, mas não
+mostra uma seleção explícita de \texttt{sstf} antes dela, confirme no texto
+exportado que há mensagens \texttt{sstf inicio}. Se estiverem presentes, o trace
+serve sem repetir a carga; se não, será necessário refazer apenas essa execução.
+Também é importante notar que a aplicação distribui setores em progressões
+individuais por processo; a concorrência pode intercalar as chegadas e a ordem
+global observada não é estritamente crescente.
 
 \subsection{Caso 3 -- fila de 20 versus fila de 100}
 
@@ -350,8 +356,10 @@ regravados com os mesmos argumentos da aplicação.
 
 Os traces disponíveis usam fila de 100, timeout de 50 ms, 64 processos,
 10.000 operações aleatórias e 0\% de escritas. Foram encontrados prazo zero,
-20 ms e 100 ms, além de \texttt{mq-deadline}. O enunciado recomenda também
-prazos de 500--1000 ms; esses dois traces não estão presentes.
+20 ms e 100 ms, além de \texttt{mq-deadline}. O enunciado recomenda testar
+valores entre 500 e 1000 ms e pede, no caso 6, um prazo curto e um longo dentro
+da faixa recomendada. Os traces de 20 e 100 ms não substituem um prazo longo
+nessa faixa.
 
 \begin{verbatim}
 insmod /lib/modules/6.12.27/updates/sstf.ko \
@@ -423,32 +431,34 @@ da requisição.
   \item Os textos legíveis têm 10.000 eventos de chegada e atendimento por
         execução, pareados pelo analisador. As mensagens de prazo estão
         presentes nos traces que as exigem.
-  \item O caso sequencial SSTF não pode ser quantificado sem converter
-        \tracefile{sstf-seq.dat} em texto. Não se inventou uma métrica para
-        esse caso.
-  \item Os prazos de 500 e 1000 ms recomendados não foram executados nos
-        arquivos disponíveis; 20 e 100 ms não são substitutos experimentais
-        desses valores.
+  \item O caso sequencial SSTF ainda precisa ser exportado e validado a partir
+        de \tracefile{traces_vm/root/sstf-seq.dat}; a carga não precisa ser
+        repetida se o trace confirmar os eventos esperados.
+  \item O caso 6 tem traces de 20 e 100 ms, mas ainda falta um prazo longo entre
+        500 e 1000 ms. O enunciado não fixa os dois extremos como valores
+        obrigatórios; usar 500 e 1000 ms é uma opção mais completa e evita
+        ambiguidade na interpretação de ``curto'' e ``longo''.
   \item A comparação entre casos 1, 5 e 6 não usa sempre a mesma porcentagem
         de escritas. Os resultados continuam úteis como descrição dos traces,
         mas não isolam exclusivamente o efeito do scheduler.
-  \item O script atual do QEMU limita IOPS, e a execução do módulo não foi
-        repetida nesta revisão. Para confirmar os casos sem limite e o ciclo
-        de vida do módulo, é necessário executar novamente na VM.
+  \item O autor confirma que os casos 1--4 foram executados sem limite usando
+        \texttt{--hdb sdb.bin}; o script versionado ainda contém o drive
+        limitado por padrão. O ciclo de vida do módulo não foi executado
+        novamente nesta revisão.
 \end{itemize}
 
 \section{Conclusão}
 
 Nos traces SSTF disponíveis, a reordenação reduziu o percurso em 77,9--92,8\%
-nos testes de fila/timeout sem throttling explicitamente identificado e em
+nos testes de fila/timeout executados sem limite, segundo confirmação do autor, e em
 96,2--96,3\% no SSTF puro limitado. A redução foi acompanhada por aumentos de
 espera e deslocamento em vários casos. Os traces de prazo mostram o compromisso
 entre escolher pelo setor e atender a requisição mais antiga.
 
 As conclusões são limitadas às execuções fornecidas. Para uma entrega final
-completa, ainda é necessário produzir o texto SSTF sequencial, executar os
-prazos de 500 e 1000 ms, controlar a configuração de 200 IOPS caso a caso e
-repetir os casos 5 e 6 com a mesma carga-base do caso 1.
+completa, ainda é necessário exportar e validar o texto SSTF sequencial,
+executar ao menos um prazo longo entre 500 e 1000 ms e repetir os casos 5 e 6
+com a mesma carga-base do caso 1.
 
 \appendix
 \section{Comandos para completar os experimentos}
@@ -474,12 +484,14 @@ trace-cmd report -i caso1-sstf.dat > caso1-sstf.txt
 trace-dist caso1-sstf.txt 8,16
 \end{verbatim}
 
-Para o caso 2, selecionar explicitamente o scheduler após carregar o módulo,
-produzir também \texttt{sstf-seq.txt} e conferir se o padrão observado em
-\texttt{block\_bio\_queue} é o pretendido. Para os casos 5 e 6, repetir cada
-execução com os mesmos argumentos de \texttt{disk-test}; para completar o caso
-6, usar \texttt{deadline\_ms=500} e \texttt{deadline\_ms=1000}. Em todos os
-casos, manter as linhas de \texttt{trace\_printk} no texto do
+Para o caso 2, converter primeiro o \texttt{sstf-seq.dat} já existente e
+confirmar a presença dos eventos SSTF. Só será necessário repetir a carga se
+essa validação falhar. Para o caso 6, o requisito é um prazo curto e um prazo
+longo dentro da faixa recomendada; um prazo de 500 ou 1000 ms atende ao valor
+longo, sem que os dois extremos sejam obrigatórios literalmente. Executar
+ambos é recomendável para comparar os extremos. Para os casos 5 e 6, repetir
+cada execução com os mesmos argumentos de \texttt{disk-test} do caso 1. Em
+todos os casos, manter as linhas de \texttt{trace\_printk} no texto do
 \texttt{trace-cmd report}.
 
 \end{document}
