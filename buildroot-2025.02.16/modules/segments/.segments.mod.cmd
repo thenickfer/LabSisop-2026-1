@@ -1,0 +1,1 @@
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/segments.mod := printf '%s\n'   segments.o | awk '!x[$$0]++ { print("/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/"$$0) }' > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/segments.mod

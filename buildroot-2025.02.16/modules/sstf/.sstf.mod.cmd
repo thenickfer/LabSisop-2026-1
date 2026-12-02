@@ -1,0 +1,1 @@
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/sstf/sstf.mod := printf '%s\n'   sstf.o | awk '!x[$$0]++ { print("/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/sstf/"$$0) }' > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/sstf/sstf.mod

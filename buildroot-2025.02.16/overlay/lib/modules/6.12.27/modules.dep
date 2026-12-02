@@ -1,1 +1,7 @@
+updates/waitdrv.ko:
+updates/procdrv.ko:
 updates/hello.ko:
+updates/miscdrv.ko:
+updates/sstf.ko:
+updates/timerdrv.ko:
+updates/segments.ko:

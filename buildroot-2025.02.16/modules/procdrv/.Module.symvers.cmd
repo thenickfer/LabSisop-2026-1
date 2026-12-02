@@ -1,0 +1,1 @@
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/Module.symvers :=  scripts/mod/modpost -M        -o /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/Module.symvers -T /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/modules.order -i Module.symvers -e 

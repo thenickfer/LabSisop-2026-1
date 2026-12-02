@@ -1,1 +1,1 @@
-savedcmd_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/modules.order := {   echo /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.o; :; } > /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/modules.order
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/modules.order := {   echo /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.o; :; } > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/modules.order

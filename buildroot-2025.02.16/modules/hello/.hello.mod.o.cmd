@@ -1,8 +1,8 @@
-savedcmd_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o := /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/../../output/host/bin/i686-buildroot-linux-gnu-gcc -Wp,-MMD,/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/.hello.mod.o.d -nostdinc -I./arch/x86/include -I./arch/x86/include/generated -I./include -I./arch/x86/include/uapi -I./arch/x86/include/generated/uapi -I./include/uapi -I./include/generated/uapi -include ./include/linux/compiler-version.h -include ./include/linux/kconfig.h -include ./include/linux/compiler_types.h -D__KERNEL__ -fmacro-prefix-map=./= -std=gnu11 -fshort-wchar -funsigned-char -fno-common -fno-PIE -fno-strict-aliasing -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx -fcf-protection=none -m32 -msoft-float -mregparm=3 -freg-struct-return -fno-pic -mpreferred-stack-boundary=2 -march=i686 -Wa,-mtune=generic32 -ffreestanding -mstack-protector-guard-reg=fs -mstack-protector-guard-symbol=__ref_stack_chk_guard -Wno-sign-compare -fno-asynchronous-unwind-tables -mindirect-branch=thunk-extern -mindirect-branch-register -mindirect-branch-cs-prefix -fno-jump-tables -fno-delete-null-pointer-checks -O2 -fno-allow-store-data-races -fstack-protector-strong -fno-omit-frame-pointer -fno-optimize-sibling-calls -ftrivial-auto-var-init=zero -fno-stack-clash-protection -falign-functions=4 -fstrict-flex-arrays=3 -fno-strict-overflow -fno-stack-check -fconserve-stack -fno-builtin-wcslen -fno-builtin-wcslen -Wall -Wundef -Werror=implicit-function-declaration -Werror=implicit-int -Werror=return-type -Werror=strict-prototypes -Wno-format-security -Wno-trigraphs -Wno-frame-address -Wno-address-of-packed-member -Wmissing-declarations -Wmissing-prototypes -Wframe-larger-than=1024 -Wno-main -Wno-dangling-pointer -Wvla -Wno-pointer-sign -Wcast-function-type -Wno-stringop-overflow -Wno-array-bounds -Wno-alloc-size-larger-than -Wimplicit-fallthrough=5 -Werror=date-time -Werror=incompatible-pointer-types -Werror=designated-init -Wenum-conversion -Wextra -Wunused -Wno-unused-but-set-variable -Wno-unused-const-variable -Wno-packed-not-aligned -Wno-format-overflow -Wno-format-truncation -Wno-stringop-truncation -Wno-override-init -Wno-missing-field-initializers -Wno-type-limits -Wno-shift-negative-value -Wno-maybe-uninitialized -Wno-sign-compare -Wno-unused-parameter -DMODULE -DKBUILD_BASENAME='"hello.mod"' -DKBUILD_MODNAME='"hello"' -D__KBUILD_MODNAME=kmod_hello -c -o /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.c
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o := /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/../../output/host/bin/i686-buildroot-linux-gnu-gcc -Wp,-MMD,/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/.hello.mod.o.d -nostdinc -I./arch/x86/include -I./arch/x86/include/generated -I./include -I./arch/x86/include/uapi -I./arch/x86/include/generated/uapi -I./include/uapi -I./include/generated/uapi -include ./include/linux/compiler-version.h -include ./include/linux/kconfig.h -include ./include/linux/compiler_types.h -D__KERNEL__ -fmacro-prefix-map=./= -std=gnu11 -fshort-wchar -funsigned-char -fno-common -fno-PIE -fno-strict-aliasing -mno-sse -mno-mmx -mno-sse2 -mno-3dnow -mno-avx -fcf-protection=none -m32 -msoft-float -mregparm=3 -freg-struct-return -fno-pic -mpreferred-stack-boundary=2 -march=i686 -Wa,-mtune=generic32 -ffreestanding -mstack-protector-guard-reg=fs -mstack-protector-guard-symbol=__ref_stack_chk_guard -Wno-sign-compare -fno-asynchronous-unwind-tables -mindirect-branch=thunk-extern -mindirect-branch-register -mindirect-branch-cs-prefix -fno-jump-tables -fno-delete-null-pointer-checks -O2 -fno-allow-store-data-races -fstack-protector-strong -fno-omit-frame-pointer -fno-optimize-sibling-calls -ftrivial-auto-var-init=zero -fno-stack-clash-protection -falign-functions=4 -fstrict-flex-arrays=3 -fno-strict-overflow -fno-stack-check -fconserve-stack -fno-builtin-wcslen -fno-builtin-wcslen -Wall -Wundef -Werror=implicit-function-declaration -Werror=implicit-int -Werror=return-type -Werror=strict-prototypes -Wno-format-security -Wno-trigraphs -Wno-frame-address -Wno-address-of-packed-member -Wmissing-declarations -Wmissing-prototypes -Wframe-larger-than=1024 -Wno-main -Wno-dangling-pointer -Wvla -Wno-pointer-sign -Wcast-function-type -Wno-stringop-overflow -Wno-array-bounds -Wno-alloc-size-larger-than -Wimplicit-fallthrough=5 -Werror=date-time -Werror=incompatible-pointer-types -Werror=designated-init -Wenum-conversion -Wextra -Wunused -Wno-unused-but-set-variable -Wno-unused-const-variable -Wno-packed-not-aligned -Wno-format-overflow -Wno-format-truncation -Wno-stringop-truncation -Wno-override-init -Wno-missing-field-initializers -Wno-type-limits -Wno-shift-negative-value -Wno-maybe-uninitialized -Wno-sign-compare -Wno-unused-parameter -DMODULE -DKBUILD_BASENAME='"hello.mod"' -DKBUILD_MODNAME='"hello"' -D__KBUILD_MODNAME=kmod_hello -c -o /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.c
 
-source_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o := /workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.c
+source_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o := /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.c
 
-deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o := \
+deps_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o := \
     $(wildcard include/config/MODULE_UNLOAD) \
   include/linux/compiler-version.h \
     $(wildcard include/config/CC_VERSION_TEXT) \
@@ -728,6 +728,11 @@ deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o
   include/linux/completion.h \
   include/linux/swait.h \
   include/linux/uprobes.h \
+  arch/x86/include/asm/uprobes.h \
+  include/linux/notifier.h \
+  include/linux/srcu.h \
+    $(wildcard include/config/TINY_SRCU) \
+    $(wildcard include/config/NEED_SRCU_NMI_SAFE) \
   include/linux/workqueue.h \
     $(wildcard include/config/DEBUG_OBJECTS_WORK) \
     $(wildcard include/config/FREEZER) \
@@ -746,6 +751,11 @@ deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o
     $(wildcard include/config/DEBUG_OBJECTS) \
     $(wildcard include/config/DEBUG_OBJECTS_FREE) \
   include/linux/workqueue_types.h \
+  include/linux/rcu_segcblist.h \
+  include/linux/srcutree.h \
+  include/linux/rcu_node_tree.h \
+    $(wildcard include/config/RCU_FANOUT) \
+    $(wildcard include/config/RCU_FANOUT_LEAF) \
   include/linux/percpu_counter.h \
   arch/x86/include/asm/mmu.h \
     $(wildcard include/config/MODIFY_LDT_SYSCALL) \
@@ -761,15 +771,6 @@ deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o
   include/linux/memory_hotplug.h \
     $(wildcard include/config/ARCH_HAS_ADD_PAGES) \
     $(wildcard include/config/MEMORY_HOTREMOVE) \
-  include/linux/notifier.h \
-  include/linux/srcu.h \
-    $(wildcard include/config/TINY_SRCU) \
-    $(wildcard include/config/NEED_SRCU_NMI_SAFE) \
-  include/linux/rcu_segcblist.h \
-  include/linux/srcutree.h \
-  include/linux/rcu_node_tree.h \
-    $(wildcard include/config/RCU_FANOUT) \
-    $(wildcard include/config/RCU_FANOUT_LEAF) \
   include/linux/topology.h \
     $(wildcard include/config/USE_PERCPU_NUMA_NODE_ID) \
     $(wildcard include/config/SCHED_SMT) \
@@ -851,6 +852,6 @@ deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o
   include/linux/export-internal.h \
     $(wildcard include/config/PARISC) \
 
-/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o: $(deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o)
+/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o: $(deps_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o)
 
-$(deps_/workspaces/codespaces-blank/buildroot-2025.02.16/modules/hello/hello.mod.o):
+$(deps_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/hello/hello.mod.o):

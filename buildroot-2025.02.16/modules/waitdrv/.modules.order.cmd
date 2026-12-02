@@ -1,0 +1,1 @@
+savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/waitdrv/modules.order := {   echo /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/waitdrv/waitdrv.o; :; } > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/waitdrv/modules.order
