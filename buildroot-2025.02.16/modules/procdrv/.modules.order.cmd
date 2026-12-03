@@ -1,1 +1,1 @@
-savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/modules.order := {   echo /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/procdrv.o; :; } > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/modules.order
+savedcmd_/home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/modules.order := {   echo /home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/procdrv.o; :; } > /home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/procdrv/modules.order

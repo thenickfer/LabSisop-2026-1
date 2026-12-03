@@ -1,5 +1,5 @@
 chardriver.o: \
- /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/chardriver/chardriver.c \
+ /home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/chardriver/chardriver.c \
  include/linux/compiler-version.h include/linux/kconfig.h \
  include/generated/autoconf.h include/linux/compiler_types.h \
  include/linux/compiler_attributes.h include/linux/compiler-gcc.h \

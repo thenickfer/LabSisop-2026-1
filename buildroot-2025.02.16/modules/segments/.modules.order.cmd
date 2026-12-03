@@ -1,1 +1,1 @@
-savedcmd_/workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/modules.order := {   echo /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/segments.o; :; } > /workspaces/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/modules.order
+savedcmd_/home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/modules.order := {   echo /home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/segments.o; :; } > /home/nickfer/Code/LabSisop-2026-1/buildroot-2025.02.16/modules/segments/modules.order

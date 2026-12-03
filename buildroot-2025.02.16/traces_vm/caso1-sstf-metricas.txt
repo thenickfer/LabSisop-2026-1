@@ -1,0 +1,9 @@
+Dispositivo 8,16
+Chegada         10000 requisições,     7061025508 setores percorridos (FCFS)
+Atendimento     10000 requisições,      863194717 setores percorridos
+Redução:     87.8%
+Pareadas:    10000 (chegadas sem atendimento: 0, atendimentos sem chegada: 0)
+Espera média: 37.148 ms
+Espera máxima: 298.089 ms (setor 44618 W, chegada 38.121035)
+Deslocamento máximo: 92 posições (setor 82801 R, chegada #1071, atendimento #1163)
+Despachos por prazo expirado: 0

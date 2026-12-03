@@ -1,0 +1,685 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\emergencystretch}{3em}
+
+% ---------------------------------------------------------------
+% Integrantes do grupo
+\newcommand{\integranteA}{Victor Czerner}
+\newcommand{\integranteB}{Nicolas Ferreira}
+\newcommand{\integranteC}{Guilherme Azambuja}
+
+
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gray!8},
+  frame=single,
+  rulecolor=\color{gray!40},
+  framesep=4pt,
+  xleftmargin=6pt,
+  xrightmargin=6pt,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  literate={ã}{{\~a}}1 {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ç}{{\c{c}}}1 {ê}{{\^e}}1 {õ}{{\~o}}1
+}
+\lstset{style=shell}
+
+\newcommand{\cod}[1]{\texttt{#1}}
+
+\title{Implementação e avaliação de um escalonador de disco\\SSTF com prazo}
+\author{Laboratório de Sistemas Operacionais -- Trabalho 2\\[1.2em]
+  \normalsize\integranteA\\ \normalsize\integranteB\\ \normalsize\integranteC}
+\date{Dezembro de 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Este relatório descreve a implementação de um escalonador de blocos SSTF
+(\emph{Shortest Seek Time First}) com prazo máximo de atendimento, na
+infraestrutura blk-mq do Linux 6.12.27, e a sua avaliação em seis casos de
+teste: acesso aleatório, acesso sequencial, tamanho da fila, tempo máximo de
+espera, comparação com os escalonadores do kernel e prevenção de inanição.
+Para cada caso são medidos os setores percorridos na ordem de chegada e na
+ordem de atendimento, os tempos de espera, o deslocamento máximo e os
+despachos motivados por prazo expirado. Com acesso aleatório, o SSTF reduziu o
+percurso em 87,8\% no disco sem limite e em 96,2\%--96,3\% no disco limitado a
+200 IOPS; um prazo de 500\,ms limitou a espera máxima a 518,7\,ms, ao custo de
+reduzir essa economia para 69,9\%, enquanto um prazo de 1000\,ms preservou
+96,0\% de redução limitando a espera máxima a 1084,0\,ms.
+\end{abstract}
+
+% ===============================================================
+\section{Política de escalonamento}
+
+Em cada despacho, o SSTF escolhe, entre as requisições pendentes, aquela cujo
+setor inicial está mais próximo da posição atual do cabeçote. O cabeçote começa
+no setor zero e passa para a posição \cod{blk\_rq\_pos(rq)} da requisição
+despachada, qualquer que seja o motivo da escolha. Em caso de empate na
+distância, vence o menor setor.
+
+Escolher sempre a requisição mais próxima pode fazer com que pedidos distantes
+sejam ultrapassados indefinidamente por pedidos novos (inanição). Por isso, a
+cada despacho o módulo verifica primeiro a requisição mais antiga: se ela já
+esperou mais que \cod{deadline\_ms}, é despachada com prioridade. Com
+\cod{deadline\_ms=0}, a política é SSTF puro. O prazo é verificado apenas no
+momento de cada despacho, sem um temporizador próprio.
+
+O módulo recebe três parâmetros na carga:
+\begin{itemize}
+  \item \cod{queue\_size}: número de requisições pendentes necessário para iniciar uma rodada de despacho (de 1 a 128);
+  \item \cod{wait\_ms}: tempo sem novas chegadas após o qual uma fila que não encheu é liberada;
+  \item \cod{deadline\_ms}: tempo máximo de espera antes de a requisição mais antiga ganhar prioridade.
+\end{itemize}
+Depois que uma rodada começa, o despacho continua até a fila esvaziar; as
+requisições que chegam durante a rodada também participam da escolha.
+
+% ===============================================================
+\section{Implementação do módulo}
+
+O módulo (\cod{modules/sstf/sstf.c}) registra um \cod{elevator\_type}
+chamado \cod{sstf} com as operações \cod{init\_sched}, \cod{exit\_sched},
+\cod{insert\_requests}, \cod{dispatch\_request}, \cod{has\_work} e
+\cod{finish\_request}. Os dados privados do escalonador são uma lista de
+requisições pendentes, um contador, a posição do cabeçote, um \emph{spinlock},
+o estado da rodada (\cod{dispatching}) e um \cod{hrtimer}.
+
+\paragraph{Ciclo de vida.} Na carga, o módulo valida \cod{queue\_size} e
+registra o escalonador com \cod{elv\_register()}; a partir daí, \cod{sstf}
+aparece em \cod{/sys/block/sdb/queue/scheduler}. Como o campo
+\cod{elevator\_owner} aponta para o módulo, o kernel impede o \cod{rmmod}
+enquanto algum disco usa o escalonador; por isso a função \cod{reload\_sstf}
+(Seção~\ref{sec:comandos}) troca o disco para \cod{none} antes de remover o
+módulo. Na descarga, \cod{elv\_unregister()} remove o registro.
+
+\paragraph{Inserção.} Cada requisição é colocada no fim da lista, e o instante
+de entrada é guardado em \cod{rq->fifo\_time} com \cod{ktime\_get\_ns()}.
+Assim, a primeira posição da lista é sempre a requisição mais antiga. Enquanto
+não há rodada em andamento, cada chegada reinicia o temporizador com
+\cod{wait\_ms}. Se o contador atinge \cod{queue\_size} (ou se
+\cod{wait\_ms=0}), a rodada começa imediatamente.
+
+\paragraph{Temporizador.} Quando o \cod{hrtimer} expira sem que a fila tenha
+enchido, a rodada é iniciada e \cod{blk\_mq\_run\_hw\_queue()} é chamada para
+que o blk-mq volte a pedir despachos.
+
+\paragraph{Despacho.} \cod{dispatch\_request} primeiro testa o prazo da
+requisição mais antiga; se não venceu, percorre a lista em busca da menor
+distância até o cabeçote, desempatando pelo menor setor. A requisição escolhida
+sai da lista, o cabeçote passa para o seu setor e, se a lista ficou vazia, a
+rodada termina. \cod{has\_work} só informa trabalho disponível durante uma
+rodada.
+
+\paragraph{Sincronização.} Todo acesso aos dados compartilhados usa
+\cod{spin\_lock\_irqsave()} e \cod{spin\_unlock\_irqrestore()}, pois o
+temporizador executa em contexto de interrupção. Em \cod{exit\_sched}, o
+temporizador é cancelado antes de a memória ser liberada.
+
+\paragraph{Registros.} O módulo emite mensagens com \cod{trace\_printk()}
+que indicam o motivo de cada início de rodada (\cod{inicio fila\_cheia},
+\cod{inicio timeout} ou \cod{inicio sem\_espera}, com o número de pendentes) e
+cada despacho por prazo (\cod{prazo\_expirado}, com setor e espera). Essas
+mensagens aparecem no rastreamento junto com os eventos de bloco.
+
+% ===============================================================
+\section{Ambiente e metodologia}
+
+Todos os testes rodaram no Linux 6.12.27 (i386) gerado pelo Buildroot e
+emulado no QEMU, sobre o disco de testes \cod{sdb} (arquivo \cod{sdb.bin},
+1\,GiB = 2.097.152 setores de 512 bytes, dispositivo \cod{8,16} no
+rastreamento).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Configuração do ambiente de testes.}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Item & Configuração \\
+\midrule
+Disco sem limite (casos 1 a 4) & \cod{./run-qemu.sh} $\rightarrow$ \cod{-drive file=sdb.bin,format=raw,index=1,media=disk} \\
+Disco limitado (casos 5 e 6) & \cod{./run-qemu.sh limitado} $\rightarrow$ mesmo disco com \cod{throttling.iops-total=200} \\
+Carga & \cod{disk-test 2097152 <n\_ops> 30 <n\_procs> <padrão>}: 30\% de escritas, \cod{O\_DIRECT}, \cod{nomerges=2}, \cod{nr\_requests=128} \\
+Carga de referência & 10.000 operações, 64 processos, acesso aleatório \\
+Módulo (referência) & \cod{queue\_size=50 wait\_ms=50 deadline\_ms=0}; cada caso altera só o parâmetro estudado \\
+Rastreamento & \cod{trace-cmd} com \cod{block:block\_bio\_queue} (chegada) e \cod{block:block\_rq\_issue} (atendimento), sem filtrar o relatório \\
+Análise & \cod{trace-dist <trace.txt> 8,16}, considerando só o dispositivo \cod{8,16} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+No modo \cod{sequencial} do \cod{disk-test}, o processo $i$ acessa os setores
+$i$, $i+n$, $i+2n$, \dots, onde $n$ é o número de processos; somando todos os
+processos, os setores chegam aproximadamente em ordem crescente. No modo
+\cod{aleatorio}, cada acesso cai em um setor uniformemente distribuído no disco.
+
+\subsection{Métricas}
+
+O \cod{trace-dist} relaciona a chegada e o atendimento de cada requisição pelo
+setor inicial e pelo tipo de operação (leitura/escrita); se o mesmo setor e
+tipo aparecem mais de uma vez, as chegadas são associadas em ordem FIFO. Em
+todos os 18 testes executados, o número de requisições pareadas foi igual ao
+número de operações (10.000 chegadas e 10.000 atendimentos), ou seja, nenhum
+evento foi perdido.
+
+Para uma sequência de setores iniciais $s_1, \dots, s_n$ em determinada ordem,
+os setores percorridos são
+\begin{equation}
+  D = \sum_{i=2}^{n} \lvert s_i - s_{i-1} \rvert .
+\end{equation}
+$D_{\text{chegada}}$ usa a ordem de chegada e equivale ao FCFS;
+$D_{\text{atendimento}}$ usa a ordem de despacho do escalonador. A redução é
+\begin{equation}
+  R = 100\left(1 - \frac{D_{\text{atendimento}}}{D_{\text{chegada}}}\right)\%.
+\end{equation}
+Como as duas distâncias vêm do mesmo rastreamento, cada execução serve de
+referência para si mesma.
+
+As demais métricas são:
+\begin{itemize}
+  \item \textbf{espera}: $t_{\text{issue}} - t_{\text{queue}}$ de cada requisição; são reportados a média e o máximo;
+  \item \textbf{deslocamento máximo}: maior valor de (posição no atendimento $-$ posição na chegada); um valor positivo indica quantas requisições que chegaram depois foram atendidas antes;
+  \item \textbf{despachos por prazo expirado}: número de linhas \cod{prazo\_expirado} registradas pelo módulo;
+  \item \textbf{inícios de despacho}: número de linhas \cod{inicio fila\_cheia} e \cod{inicio timeout}.
+\end{itemize}
+
+\subsection{Comandos}\label{sec:comandos}
+
+Para não repetir linhas longas, foram usadas duas funções de shell na VM:
+
+\begin{lstlisting}
+mkdir -p /root/traces_vm
+TRACE_DIR=/root/traces_vm
+
+reload_sstf() {
+  echo none > /sys/block/sdb/queue/scheduler || return 1
+  if [ -e /sys/module/sstf ]; then
+    rmmod sstf || return 1
+  fi
+  insmod /lib/modules/6.12.27/updates/sstf.ko \
+    queue_size="$1" wait_ms="$2" deadline_ms="$3" || return 1
+  echo sstf > /sys/block/sdb/queue/scheduler || return 1
+}
+
+capture() {
+  name=$1
+  shift
+  trace-cmd record -o "$TRACE_DIR/$name.dat" -b 8192 \
+    -e block:block_bio_queue -e block:block_rq_issue \
+    disk-test "$@" || return 1
+  trace-cmd report -i "$TRACE_DIR/$name.dat" \
+    > "$TRACE_DIR/$name.txt" || return 1
+  trace-dist "$TRACE_DIR/$name.txt" 8,16 \
+    > "$TRACE_DIR/$name-metricas.txt" || return 1
+  cat "$TRACE_DIR/$name-metricas.txt"
+}
+\end{lstlisting}
+
+Os rastreamentos completos de todas as execuções estão na pasta \cod{traces/}.
+
+% ===============================================================
+\section{Resultados}
+
+\subsection{Caso 1 -- Acesso aleatório puro}
+
+\textbf{Configuração:} disco sem limite; \cod{queue\_size=50 wait\_ms=50
+deadline\_ms=0} (SSTF puro) comparado à execução de referência com \cod{none}
+(FCFS); 10.000 operações aleatórias, 30\% de escritas, 64 processos.
+
+\begin{lstlisting}
+echo none > /sys/block/sdb/queue/scheduler
+capture caso1-fcfs 2097152 10000 30 64 aleatorio
+
+reload_sstf 50 50 0
+capture caso1-sstf 2097152 10000 30 64 aleatorio
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 1: acesso aleatório puro -- referência \cod{none} (FCFS) vs. SSTF puro.}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Métrica & FCFS (\cod{none}) & SSTF puro \\
+\midrule
+Setores percorridos -- chegada (FCFS) & 6.867.472.605 & 7.061.025.508 \\
+Setores percorridos -- atendimento & 6.944.672.855 & 863.194.717 \\
+Redução & $-1{,}1\%$ & 87,8\% \\
+Espera média / máxima & 22,9\,ms / 559,0\,ms & 37,1\,ms / 298,1\,ms \\
+Deslocamento máximo & 281 posições & 92 posições \\
+Despachos por prazo expirado & 0 & 0 \\
+Inícios de despacho (fila cheia / timeout) & -- & 117 / 21 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Discussão.} Na ordem de chegada, cada requisição cai em qualquer ponto
+do disco. A distância média entre dois setores aleatórios é cerca de 1/3 do
+disco ($\approx$\,699 mil setores); multiplicada por 10.000 requisições, dá
+$\approx$\,7 bilhões, praticamente o valor medido nos dois rastreamentos. Com
+\cod{none}, não há reordenação por setor e o percurso de atendimento fica
+praticamente igual ao de chegada ($-1{,}1\%$).
+
+Já o SSTF acumula lotes de até 50 requisições (117 inícios por fila cheia e 21
+por timeout) e sempre escolhe a mais próxima do cabeçote. O salto médio cai de
+$\approx$\,706 mil para $\approx$\,86 mil setores, gerando uma economia de
+6,20 bilhões de setores (redução de 87,8\%). O ganho é expressivo nesse padrão
+porque o FCFS faz o pior trabalho possível com endereços uniformemente
+espalhados, deixando grande margem para reordenação. O deslocamento máximo de
+92 posições mostra que pedidos distantes começam a ser ultrapassados, prenúncio
+da inanição analisada no caso 6.
+
+\subsection{Caso 2 -- Acesso sequencial}
+
+\textbf{Configuração:} igual ao caso 1, com o padrão \cod{sequencial}, para
+\cod{none} e SSTF puro (\cod{queue\_size=50 wait\_ms=50 deadline\_ms=0}).
+
+\begin{lstlisting}
+echo none > /sys/block/sdb/queue/scheduler
+capture caso2-fcfs-sequencial 2097152 10000 30 64 sequencial
+
+reload_sstf 50 50 0
+capture caso2-sstf-sequencial 2097152 10000 30 64 sequencial
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 2: acesso sequencial comparado ao aleatório (caso 1).}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Métrica & Seq. (\cod{none}) & Seq. (SSTF) & Aleat. SSTF (caso 1) \\
+\midrule
+Setores -- chegada (FCFS) & 17.835.384 & 3.791.980 & 7.061.025.508 \\
+Setores -- atendimento & 17.737.610 & 835.063 & 863.194.717 \\
+Setores economizados & 97.774 & 2.956.917 & 6.197.830.791 \\
+Redução & 0,6\% & 78,0\% & 87,8\% \\
+Espera média / máxima & 4,1\,ms / 232,9\,ms & 32,9\,ms / 182,2\,ms & 37,1\,ms / 298,1\,ms \\
+Deslocamento máximo & 155 & 78 & 92 \\
+Despachos por prazo expirado & 0 & 0 & 0 \\
+Inícios (fila cheia / timeout) & -- & 145 / 36 & 117 / 21 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Discussão.} No acesso sequencial, o cabeçote na ordem de chegada já
+anda em média apenas $\approx$\,379 setores por requisição no trace do SSTF
+(contra $\approx$\,706 mil no aleatório). As requisições chegam quase em ordem
+crescente, e o FCFS já se comporta como uma varredura contínua do disco. O SSTF
+corrige apenas pequenas inversões entre os 64 processos concorrentes que enviam
+seus pedidos fora de ordem por dezenas ou centenas de setores.
+
+Por isso o ganho absoluto é desprezível: 2,96 milhões de setores economizados,
+mais de 2.000 vezes menos que os 6,20 bilhões economizados no caso 1. O
+percentual de 78,0\% parece alto apenas porque divide sobre um total de chegada
+que já era minúsculo. Num disco real, onde o custo dominante está nos saltos
+longos do cabeçote, a diferença prática entre FCFS e SSTF nesse padrão seria
+mínima, enquanto o SSTF ainda introduz espera média de 32,9\,ms (contra 4,1\,ms
+do \cod{none}) pelo acúmulo em fila.
+
+\subsection{Caso 3 -- Fila pequena versus fila grande}
+
+\textbf{Configuração:} disco sem limite; configuração do caso 1 com
+\cod{queue\_size=20} e \cod{queue\_size=100}. Executado com 64 processos e
+também com 120 processos (para garantir $n_{\text{procs}} > \text{queue\_size}$
+conforme recomendado no enunciado).
+
+\begin{lstlisting}
+# 64 processos
+reload_sstf 20 50 0
+capture caso3-fila20 2097152 10000 30 64 aleatorio
+reload_sstf 100 50 0
+capture caso3-fila100 2097152 10000 30 64 aleatorio
+
+# 120 processos
+reload_sstf 20 50 0
+capture caso3-fila20-p120 2097152 10000 30 120 aleatorio
+reload_sstf 100 50 0
+capture caso3-fila100-p120 2097152 10000 30 120 aleatorio
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 3: tamanho da fila com 64 e 120 processos.}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{64 processos} & \multicolumn{2}{c}{120 processos} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Métrica & Fila 20 & Fila 100 & Fila 20 & Fila 100 \\
+\midrule
+Setores -- chegada (FCFS) & 7.099.122.305 & 6.938.671.674 & 7.098.194.513 & 6.996.066.913 \\
+Setores -- atendimento & 1.519.319.700 & 714.034.649 & 1.557.003.620 & 600.007.478 \\
+Redução & 78,6\% & 89,7\% & 78,1\% & 91,4\% \\
+Espera média (ms) & 23,5 & 80,2 & 15,3 & 63,7 \\
+Espera máxima (ms) & 461,1 & 384,3 & 80,0 & 442,2 \\
+Deslocamento máximo & 97 & 94 & 35 & 163 \\
+Despachos por prazo expirado & 0 & 0 & 0 & 0 \\
+Inícios (fila cheia / timeout) & 214 / 36 & 0 / 121 & 356 / 38 & 54 / 26 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Com 64 processos}, o rastreamento confirma o efeito do limite de
+concorrência: com \cod{queue\_size=100}, houve \emph{zero} inícios por fila
+cheia e 121 por timeout. Como cada processo do \cod{disk-test} faz I/O síncrono
+e mantém no máximo uma requisição pendente por vez, 64 processos nunca atingem
+100 requisições; todos os lotes acabam retidos até o timer de 50\,ms expirar,
+o que eleva a espera média para 80,2\,ms mas permite acumular até 64 pedidos
+(redução de 89,7\%, contra 78,6\% da fila de 20).
+
+\textbf{Com 120 processos}, a fila de 100 consegue encher (54 inícios por fila
+cheia) sem depender apenas do timeout, enquanto a fila de 20 enche muito mais
+rápido (356 inícios por fila cheia). O compromisso fica nítido: com fila de 20,
+cada rodada escolhe entre poucas opções, limitando a redução a 78,1\%, mas com
+espera média de apenas 15,3\,ms e deslocamento máximo de 35 posições; com fila
+de 100, há mais vizinhas próximas do cabeçote, elevando a redução para 91,4\%
+(percurso 2,6 vezes menor), ao custo de quadruplicar a espera média (63,7\,ms)
+e elevar o deslocamento máximo para 163 posições.
+
+\subsection{Caso 4 -- Timeout curto versus timeout longo}
+
+\textbf{Configuração:} disco sem limite; configuração do caso 1 com
+\cod{wait\_ms=20} e \cod{wait\_ms=100} (\cod{queue\_size=50},
+\cod{deadline\_ms=0}, 64 processos).
+
+\begin{lstlisting}
+reload_sstf 50 20 0
+capture caso4-timeout20ms 2097152 10000 30 64 aleatorio
+
+reload_sstf 50 100 0
+capture caso4-timeout100ms 2097152 10000 30 64 aleatorio
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 4: tempo máximo de espera de 20\,ms e 100\,ms.}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Métrica & Timeout 20\,ms & Timeout 100\,ms \\
+\midrule
+Setores -- chegada (FCFS) & 6.989.766.599 & 6.931.020.225 \\
+Setores -- atendimento & 830.414.875 & 868.786.566 \\
+Redução & 88,1\% & 87,5\% \\
+Espera média / máxima & 35,3\,ms / 674,8\,ms & 20,6\,ms / 198,2\,ms \\
+Deslocamento máximo & 223 & 72 \\
+Despachos por prazo expirado & 0 & 0 \\
+Inícios (fila cheia / timeout) & 130 / 19 & 139 / 22 \\
+Maior pausa entre atendimentos & 50\,ms & 128\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Discussão.} As mensagens do \cod{trace\_printk()} mostram que, nas duas
+execuções, a grande maioria dos despachos começou por fila cheia (130 vezes com
+20\,ms e 139 vezes com 100\,ms), enquanto os inícios por timeout (19 e 22)
+ocorreram apenas quando a fila não atingiu 50 pendentes (principalmente nas
+pausas entre rajadas e no final do teste). Por isso a redução de percurso ficou
+praticamente igual nos dois casos (88,1\% e 87,5\%).
+
+O efeito direto do parâmetro aparece na maior pausa entre atendimentos: com
+\cod{wait\_ms=100}, o disco chegou a aguardar 128\,ms pela expiração do timer,
+contra 50\,ms com \cod{wait\_ms=20}. As diferenças de espera média e máxima
+decorrem da variação natural de agendamento do host e da VM sob carga intensa.
+Em cargas mais leves (quando a fila raramente enche), o compromisso se torna
+dominante: um timeout longo acumula mais requisições e melhora a reordenação ao
+custo de maior latência, enquanto um timeout curto despacha mais cedo com menos
+otimização.
+
+\subsection{Caso 5 -- Comparação com os escalonadores do kernel}
+
+\textbf{Configuração:} disco limitado a 200 IOPS (\cod{./run-qemu.sh limitado});
+a mesma carga do caso 1 (10.000 operações aleatórias, 30\% de escritas, 64
+processos) com cada escalonador. O \cod{sstf} usou \cod{queue\_size=50
+wait\_ms=50 deadline\_ms=0}; os escalonadores do kernel, a configuração padrão.
+
+\begin{lstlisting}
+echo none > /sys/block/sdb/queue/scheduler
+capture caso5-none 2097152 10000 30 64 aleatorio
+
+echo mq-deadline > /sys/block/sdb/queue/scheduler
+capture caso5-mq-deadline 2097152 10000 30 64 aleatorio
+
+echo kyber > /sys/block/sdb/queue/scheduler
+capture caso5-kyber 2097152 10000 30 64 aleatorio
+
+reload_sstf 50 50 0
+capture caso5-sstf 2097152 10000 30 64 aleatorio
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 5: escalonadores com disco limitado a 200 IOPS.}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Escalonador & \shortstack[r]{Setores --\\chegada} & \shortstack[r]{Setores --\\atendimento} & Redução & \shortstack[r]{Espera\\média / máx.} & \shortstack[r]{Desloc.\\máx.} \\
+\midrule
+none        & 6.937.233.189 & 6.974.090.529 & $-0{,}5\%$ & 298,5 / 2115,7\,ms & 360 \\
+kyber       & 6.991.100.628 & 6.948.282.768 & 0,6\%      & 306,1 / 1024,8\,ms & 32 \\
+mq-deadline & 7.023.278.899 & 4.382.898.083 & 37,6\%     & 285,0 / 5886,4\,ms & 1115 \\
+sstf        & 6.937.981.165 & 266.389.814   & 96,2\%     & 303,3 / 1491,1\,ms & 235 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Despachos por prazo expirado: 0 no \cod{sstf} (prazo desabilitado); a métrica
+não se aplica a \cod{none}, \cod{kyber} e \cod{mq-deadline}, que não emitem as
+mensagens do módulo.
+
+\textbf{Discussão por escalonador.}
+\begin{itemize}
+  \item \textbf{none}: não há escalonador; as requisições seguem ao disco
+  praticamente na ordem de chegada ($-0{,}5\%$, equivalente ao FCFS). Ainda
+  assim, a espera máxima chegou a 2115,7\,ms e o deslocamento máximo a 360,
+  mostrando que o enfileiramento interno da camada de blocos não garante ordem
+  estrita.
+  \item \textbf{kyber}: não ordena por setor; seu foco é limitar a quantidade
+  de leituras e escritas em voo para cumprir metas de latência. Por isso quase
+  não reduz o percurso (0,6\%), mas obteve o menor deslocamento máximo (32) e a
+  menor espera máxima (1024,8\,ms), sendo o mais justo.
+  \item \textbf{mq-deadline}: ordena por setor em sentido único (elevador) em
+  lotes separados de leitura e escrita, priorizando leituras. Cada alternância
+  entre lotes provoca saltos do cabeçote, limitando a redução a 37,6\%. A
+  espera máxima de 5886,4\,ms (e deslocamento máximo de 1115) ocorre em
+  escritas, cujo prazo padrão no \cod{mq-deadline} é de 5\,s (contra 500\,ms
+  para leituras).
+  \item \textbf{sstf}: com o disco lento a 200 IOPS, a fila permanece quase
+  sempre cheia com cerca de 60 requisições pendentes (apenas 1 início por fila
+  cheia e 13 por timeout no encerramento), permitindo que o SSTF escolha sempre
+  uma vizinha muito próxima e atinja 96,2\% de redução. A pior espera
+  (1491,1\,ms, deslocamento 235) ocorreu no setor 84.941 (próximo ao início do
+  disco), ilustrando a vulnerabilidade das extremidades estudada no caso 6.
+\end{itemize}
+
+\textbf{Espera média semelhante.} Os quatro escalonadores ficaram próximos de
+300\,ms porque, com 64 processos síncronos e taxa fixa de 200 IOPS, a lei de
+Little impõe espera média próxima de $64 \div 200 = 0{,}32$\,s
+independentemente da ordem. O limite do QEMU não modela o tempo físico de
+busca; num disco mecânico real, a redução de 96,2\% no percurso se traduziria
+também em menor tempo médio de resposta.
+
+\subsection{Caso 6 -- Inanição e prazo máximo}
+
+\textbf{Configuração:} disco limitado a 200 IOPS; a carga do caso 1
+(10.000 operações aleatórias, 64 processos); módulo com \cod{queue\_size=50
+wait\_ms=50} e \cod{deadline\_ms} igual a 0 (SSTF puro), 500 e 1000; e o
+\cod{mq-deadline} com a configuração padrão.
+
+\begin{lstlisting}
+reload_sstf 50 50 0
+capture caso6-sstf-puro 2097152 10000 30 64 aleatorio
+
+reload_sstf 50 50 500
+capture caso6-prazo500ms 2097152 10000 30 64 aleatorio
+
+reload_sstf 50 50 1000
+capture caso6-prazo1000ms 2097152 10000 30 64 aleatorio
+
+echo mq-deadline > /sys/block/sdb/queue/scheduler
+capture caso6-mq-deadline 2097152 10000 30 64 aleatorio
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Caso 6: efeito do prazo máximo sobre a inanição (disco limitado a 200 IOPS).}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Configuração & \shortstack[r]{Setores --\\chegada} & \shortstack[r]{Setores --\\atendimento} & Redução & \shortstack[r]{Espera\\média} & \shortstack[r]{Espera\\máx.} & \shortstack[r]{Desloc.\\máx.} & \shortstack[r]{Desp.\\prazo} \\
+\midrule
+SSTF puro      & 7.022.692.529 & 256.999.259   & 96,3\% & 307,4\,ms & 1380,4\,ms & 200  & 0 \\
+Prazo 1000\,ms & 6.927.771.987 & 277.882.925   & 96,0\% & 306,6\,ms & 1084,0\,ms & 140  & 50 \\
+Prazo 500\,ms  & 6.919.485.140 & 2.082.790.415 & 69,9\% & 306,1\,ms & 518,7\,ms  & 74   & 2964 \\
+mq-deadline    & 6.992.981.679 & 4.350.611.369 & 37,8\% & 285,7\,ms & 8498,6\,ms & 1637 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection*{Requisições mais prejudicadas pelo SSTF puro}
+
+As cinco requisições que mais esperaram no SSTF puro concentram-se todas nas
+duas extremidades do disco (setores muito próximos do início, 0, ou do fim,
+2.097.151):
+
+\begin{table}[H]
+\centering
+\caption{As cinco maiores esperas no SSTF puro (\cod{caso6-sstf-puro.txt}).}
+\begin{tabular}{@{}rlrr@{}}
+\toprule
+Setor & Tipo & Espera & Ultrapassada por \\
+\midrule
+46.571    & leitura & 1380,4\,ms & 91 requisições \\
+109.434   & leitura & 1369,5\,ms & 87 \\
+125.867   & escrita & 1322,1\,ms & 77 \\
+2.077.914 & escrita & 1313,5\,ms & 200 \\
+2.096.525 & escrita & 1297,0\,ms & 197 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+No rastreamento, a pior delas chegou em 32,930\,s e só foi atendida em
+34,310\,s:
+
+\begin{lstlisting}
+disk-test-168   [000] .....  32.930021: block_bio_queue: 8,16 RS 46571 + 1 [disk-test]
+kworker/0:1H-33 [000] .....  34.310440: block_rq_issue:  8,16 RS 512 () 46571 + 1 0x0,0,0 [kworker/0:1H]
+\end{lstlisting}
+
+Com prazo de 500\,ms, as cinco piores esperaram entre 515,3\,ms e 518,7\,ms e
+foram ultrapassadas por 36 a 66 requisições. As mensagens do módulo registram
+cada despacho por prazo com o setor e a espera:
+
+\begin{lstlisting}
+sstf_dispatch_request: sstf prazo_expirado setor=12746 espera_ms=501
+sstf_dispatch_request: sstf prazo_expirado setor=503994 espera_ms=502
+sstf_dispatch_request: sstf prazo_expirado setor=558138 espera_ms=505
+\end{lstlisting}
+
+\textbf{Discussão.} O SSTF puro penaliza fortemente as extremidades do disco:
+enquanto o cabeçote atende regiões densas no meio do disco, sempre surgem novos
+pedidos mais próximos do que os situados perto do setor 0 ou do setor 2.097.151.
+No teste, requisições das bordas esperaram até 1,38\,s e foram ultrapassadas
+por até 200 outras (inanição).
+
+O prazo controla o pior caso sem alterar a média ($\approx$\,306--307\,ms nas
+três execuções do \cod{sstf}, imposta pelos 64 processos a 200 IOPS), apenas
+redistribuindo a espera para impedir atrasos extremos:
+\begin{itemize}
+  \item \textbf{Prazo de 1000\,ms:} atua apenas sobre a cauda extrema do SSTF
+  puro, gerando só 50 despachos por prazo expirado (0,5\% das requisições). A
+  redução de percurso praticamente não muda (96,0\% contra 96,3\%), o
+  deslocamento máximo cai de 200 para 140 e a espera máxima recua para
+  1084,0\,ms.
+  \item \textbf{Prazo de 500\,ms:} como a espera média já é de $\approx$\,306\,ms,
+  muitas requisições atingem 500\,ms: 2.964 delas (29,6\%) foram despachadas por
+  prazo. Cada despacho forçado provoca um salto longo do cabeçote, multiplicando
+  o percurso por 8,1 vezes (redução cai para 69,9\%). Em compensação, nenhuma
+  requisição esperou mais que 518,7\,ms e o deslocamento máximo caiu para 74.
+\end{itemize}
+
+O pequeno excedente acima do prazo configurado ($\approx$\,19\,ms em 500\,ms e
+$\approx$\,84\,ms em 1000\,ms) é esperado: o prazo é verificado somente no
+momento de cada despacho e apenas para a requisição mais antiga, de modo que
+requisições que vencem juntas saem uma a cada $\approx$\,5\,ms (a 200 IOPS),
+além de pequenas pausas pontuais do emulador.
+
+\textbf{Comparação com o mq-deadline.} O \cod{mq-deadline} percorreu quase 17
+vezes mais setores que o SSTF puro e teve a maior espera máxima (8498,6\,ms,
+com deslocamento máximo de 1637), devido ao prazo longo de escrita (5\,s) e à
+prioridade para leituras. Tanto o SSTF com prazo de 500\,ms quanto o de
+1000\,ms foram substancialmente mais justos no pior caso e percorreram muito
+menos setores. O compromisso é evidente: prazos curtos garantem maior justiça
+ao custo de mais saltos longos, enquanto um prazo de 1000\,ms preserva quase
+toda a economia do SSTF puro e elimina os casos extremos de inanição.
+
+% ===============================================================
+\section{Limitações}
+
+\begin{itemize}
+  \item O percurso é medido em setores lógicos, não em tempo real de
+  movimentação do cabeçote.
+  \item No QEMU, o limite de 200 IOPS controla apenas a taxa de operações; não
+  é um modelo mecânico de disco. Por isso a economia de percurso não se traduz
+  em menor espera média nos casos 5 e 6.
+  \item Cada configuração foi executada uma vez; pequenas diferenças entre
+  execuções (como no caso 4) podem vir da variação natural da carga aleatória.
+\end{itemize}
+
+% ===============================================================
+\section{Conclusão}
+
+O módulo implementa um escalonador SSTF com prazo configurável: seleção pela
+menor distância ao cabeçote, desempate pelo menor setor, acumulação em fila com
+liberação por tamanho ou por tempo, sincronização com \emph{spinlock} e
+prioridade por idade.
+
+Com acesso aleatório, o SSTF reduziu o percurso em 87,8\% no disco sem limite e
+em 96,2\%--96,3\% no disco limitado a 200 IOPS, contra 37,6\%--37,8\% do
+\cod{mq-deadline} e menos de 1\% do \cod{none} e do \cod{kyber}. Com acesso
+sequencial, a ordem de chegada já é quase ótima, e o ganho absoluto é
+desprezível (2,96 milhões de setores contra 6,20 bilhões no aleatório). O
+tamanho da fila só tem efeito pleno quando há mais processos do que vagas na
+fila, e o tempo máximo de espera atua sobretudo quando a fila não enche.
+
+O SSTF puro, porém, causa inanição nas extremidades do disco (espera máxima de
+1380,4\,ms e deslocamento de até 200 posições). Um prazo de 500\,ms limitou a
+espera máxima a 518,7\,ms ao custo de reduzir a economia de percurso para
+69,9\%; um prazo de 1000\,ms preservou 96,0\% de economia e conteve os casos
+extremos em 1084,0\,ms.
+
+% ===============================================================
+\appendix
+\section{Arquivos entregues}
+
+\begin{itemize}
+  \item \cod{modules/sstf/sstf.c} e \cod{Makefile}: módulo escalonador SSTF com prazo;
+  \item \cod{apps/disk-test/disk-test.c} e \cod{Makefile}: carga de teste (argumento \cod{aleatorio|sequencial});
+  \item \cod{apps/trace-dist/trace-dist.c} e \cod{Makefile}: análise do rastreamento (setores, espera, deslocamento, prazos);
+  \item \cod{run-qemu.sh}: inicialização da VM com o disco de testes, sem limite e a 200 IOPS (\cod{limitado});
+  \item \cod{custom-scripts/pre-build.sh}, \cod{.config} do Buildroot e \cod{board/qemu/x86/linux.config};
+  \item \cod{traces/}: rastreamentos textuais (\cod{.txt}) e métricas (\cod{*-metricas.txt}) de todas as execuções;
+  \item \cod{Relatório.pdf} e \cod{relatorio\_t2\_sstf.tex}: relatório final.
+\end{itemize}
+
+\end{document}
