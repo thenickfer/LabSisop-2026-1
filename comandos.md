@@ -35,6 +35,7 @@ capture() {
   shift
   trace-cmd record -o "$TRACE_DIR/$name.dat" -b 8192 \
     -e block:block_bio_queue -e block:block_rq_issue \
+    -e ftrace:print -e ftrace:bprint \
     disk-test "$@" || return 1
   trace-cmd report -i "$TRACE_DIR/$name.dat" \
     > "$TRACE_DIR/$name.txt" || return 1
